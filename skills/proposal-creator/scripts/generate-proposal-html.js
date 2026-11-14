@@ -24,6 +24,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 
 const ASSETS = path.join(__dirname, '..', 'assets');
@@ -508,7 +509,7 @@ try {
     '--virtual-time-budget=10000',
     '--no-pdf-header-footer',
     `--print-to-pdf=${path.resolve(pdfPath)}`,
-    'file://' + path.resolve(htmlPath),
+    pathToFileURL(path.resolve(htmlPath)).href,
   ], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 45000 });
 } catch (e) {
   // Headless Chrome sometimes lingers after the PDF is fully written and the
