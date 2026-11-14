@@ -6,11 +6,14 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
 
   1. the worker returns the same verdict and reason as an in-process call,
   2. a stuck worker is killed and the call DENIES,
-  3. a failed worker or a malformed worker answer DENIES,
+  3. a failed worker, a malformed worker answer, or an answer without the
+     parent's per-call secret DENIES, a bare `null` included,
   4. where the alarm signal exists, evaluation stays in process (no worker),
   5. on Windows only: both hooks boot natively, route through the worker,
-     deny a stuck worker through the real hook, and deny the backslash and
-     drive-letter spellings of a protected path,
+     deny a stuck worker through the real hook, deny the backslash and
+     drive-letter spellings of a protected path, and deny when an interpreter
+     variable swaps the worker for a program that prints `null`, through
+     both hooks and scripts/agent-guard,
   6. both real hooks give an envelope behind a UTF-8 byte-order mark (what a
      Windows PowerShell pipe delivers) the verdict of the same envelope
      without it, and still deny every other malformed input,
@@ -36,6 +39,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB = os.path.join(ROOT, "scripts", "lib")
 HOOKS = os.path.join(ROOT, ".claude", "hooks")
+AGENT_GUARD = os.path.join(ROOT, "scripts", "agent-guard")
 sys.path.insert(0, LIB)
 
 from agent_guards import bounded, env, git  # noqa: E402
@@ -122,6 +126,63 @@ class WorkerTest(unittest.TestCase):
                     self.assertEqual("fail-closed", denied.rule)
                     self.assertIn("guard worker failed", denied.reason)
 
+    def test_answer_without_the_call_secret_denies(self):
+        def worker(answer):
+            def run(*_args, **kwargs):
+                secret = json.loads(kwargs["input"])[0]
+                return SimpleNamespace(returncode=0, stdout=answer(secret), stderr="")
+            return run
+
+        def framed(secret, deny=None, **extra):
+            return json.dumps(dict({"secret": secret, "deny": deny}, **extra))
+
+        answers = (
+            lambda secret: "null",
+            lambda secret: "null\r\n",
+            lambda secret: '{"reason": "x", "rule": null}',
+            lambda secret: framed(None),
+            lambda secret: framed(""),
+            lambda secret: framed("0" * len(secret)),
+            lambda secret: framed(secret[:-1]),
+            lambda secret: framed(secret.upper() if secret != secret.upper() else secret + "0"),
+            lambda secret: json.dumps({"deny": None}),
+            lambda secret: framed(secret, unexpected=1),
+            lambda secret: framed(secret, deny={"reason": "", "rule": None}),
+            lambda secret: framed(secret, deny=[]),
+            lambda secret: framed(secret) + "\nnull",
+            lambda secret: "null\n" + framed(secret),
+            lambda secret: json.dumps([secret, None]),
+        )
+        for index, answer in enumerate(answers):
+            for name, args, kwargs, _ in (CASES[0], CASES[3]):
+                with self.subTest(answer=index, name=name), \
+                        mock.patch.object(bounded, "signal", NO_ALARM), \
+                        mock.patch.object(bounded.subprocess, "run", side_effect=worker(answer)):
+                    denied = bounded.evaluate(name, *args, **kwargs)
+                    self.assertTrue(denied)
+                    self.assertEqual("fail-closed", denied.rule)
+                    self.assertIn("guard worker failed", denied.reason)
+        for name, args, kwargs, _ in (CASES[0], CASES[3]):
+            with self.subTest(answer="carries the secret", name=name), \
+                    mock.patch.object(bounded, "signal", NO_ALARM), \
+                    mock.patch.object(bounded.subprocess, "run",
+                                      side_effect=worker(lambda secret: framed(secret) + "\r\n")):
+                self.assertIsNone(bounded.evaluate(name, *args, **kwargs))
+
+    def test_each_call_hands_the_worker_a_fresh_secret(self):
+        seen = []
+        with mock.patch.object(bounded, "signal", NO_ALARM), \
+                mock.patch.object(bounded.subprocess, "run", wraps=subprocess.run) as run:
+            for _ in range(3):
+                self.assertIsNone(bounded.evaluate("check_git_command", "git status"))
+        for call in run.call_args_list:
+            secret = json.loads(call.kwargs["input"])[0]
+            self.assertIsInstance(secret, str)
+            self.assertGreaterEqual(len(secret), 32)
+            self.assertNotIn(secret, " ".join(call.args[0]))
+            seen.append(secret)
+        self.assertEqual(3, len(set(seen)))
+
     def test_worker_that_cannot_start_denies(self):
         with mock.patch.object(bounded, "signal", NO_ALARM), \
                 mock.patch.object(bounded.subprocess, "run", side_effect=OSError("boom")):
@@ -143,11 +204,11 @@ class WorkerTest(unittest.TestCase):
                                      getattr(got, "reason", None))
 
 
-def run_hook(hook_path, payload):
+def run_hook(hook_path, payload, env=None):
     if isinstance(payload, str):
         payload = payload.encode("utf-8")
     result = subprocess.run([sys.executable, hook_path], input=payload,
-                            capture_output=True, timeout=60)
+                            capture_output=True, timeout=60, env=env)
     if result.returncode != 0:
         raise AssertionError("hook exited %d: %s" % (result.returncode, result.stderr))
     if not result.stdout.strip():
@@ -285,6 +346,59 @@ class NativeWindowsTest(unittest.TestCase):
                     self.assertEqual("deny", got)
                     self.assertIn("too large to check in time", why)
                     self.assertLess(time.monotonic() - started, 10)
+
+    def test_interpreter_variables_that_swap_the_worker_deny(self):
+        # Either variable replaces sys.executable, which starts the worker, so `-I` on the
+        # worker cannot help. A program that prints `null` was read as allow before the secret.
+        with tempfile.TemporaryDirectory(prefix="guard-null-worker-") as temp:
+            null_worker = os.path.join(temp, "null-worker.cmd")
+            with open(null_worker, "w", encoding="ascii", newline="\r\n") as handle:
+                handle.write("@echo null\n")
+            hook_cases = (
+                ("deny-env-access.py", {"tool_name": "Read", "cwd": ROOT,
+                                        "tool_input": {"file_path": ".env.local"}}),
+                ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
+                                        "tool_input": {"command": "cat .e*"}}),
+                ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
+                                        "tool_input": {"command": "echo hi"}}),
+                ("deny-destructive-git.py", {"tool_name": "Bash",
+                                             "tool_input": {"command": "git reset --hard"}}),
+                ("deny-destructive-git.py", {"tool_name": "Bash",
+                                             "tool_input": {"command": "git push --force"}}),
+                ("deny-destructive-git.py", {"tool_name": "Bash",
+                                             "tool_input": {"command": "git status"}}),
+            )
+            cli_cases = (["git", "--command", "git reset --hard"],
+                         ["git", "--command", "git status"],
+                         ["env", "--path", ".env.local"],
+                         ["env", "--command", "cat .env.local"])
+            for variable in ("__PYVENV_LAUNCHER__", "PYTHONEXECUTABLE"):
+                swapped = dict(os.environ, **{variable: null_worker})
+                probe = subprocess.run([sys.executable, "-c", "import sys; print(sys.executable)"],
+                                       env=swapped, capture_output=True, text=True, timeout=60)
+                if os.path.normcase(probe.stdout.strip()) != os.path.normcase(null_worker):
+                    with self.subTest(variable=variable):
+                        self.skipTest("this Python ignores the variable, so it cannot swap the worker")
+                    continue
+                for hook, envelope in hook_cases:
+                    with self.subTest(variable=variable, hook=hook, envelope=envelope):
+                        got, why = run_hook(os.path.join(HOOKS, hook), json.dumps(envelope),
+                                            env=swapped)
+                        self.assertEqual("deny", got)
+                        self.assertIn("guard worker failed", why)
+                for args in cli_cases:
+                    with self.subTest(variable=variable, cli=args):
+                        result = subprocess.run([sys.executable, AGENT_GUARD, *args], env=swapped,
+                                                capture_output=True, text=True, timeout=60)
+                        self.assertEqual(1, result.returncode, result.stderr)
+                        self.assertIn("guard worker failed", result.stderr)
+        for args, code in ((cli_cases[0], 1), (cli_cases[1], 0), (cli_cases[2], 1),
+                           (cli_cases[3], 1)):
+            with self.subTest(cli=args, worker="real"):
+                result = subprocess.run([sys.executable, AGENT_GUARD, *args],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(code, result.returncode, result.stderr)
+                self.assertNotIn("failing closed", result.stderr)
 
     def test_backslash_and_drive_letter_spellings_deny(self):
         commands = [

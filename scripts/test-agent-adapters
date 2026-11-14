@@ -2,8 +2,9 @@
 """The adapter generator, driven through its command line on a throwaway copy of this repo.
 
 Covers the registry's user_invoked flag (rendered, rejected when malformed, checked against
-the files on disk) and the Windows mode rule: a path git does not track reads as a plain,
-non-executable file. The live tree and its index are never touched.
+the files on disk), the Windows mode rule (a path git does not track reads as a plain,
+non-executable file), the verdicts of the index check, and the number of git processes one
+run may start. The live tree and its index are never touched.
 """
 import json
 import os
@@ -22,6 +23,23 @@ PROBE = "probe-skill"
 PROBE_ROWS = (f".agents/skills/{PROBE}/SKILL.md", f".claude/skills/{PROBE}/SKILL.md")
 PROBE_TRIGGER = "Probe skill for the adapter suite."
 FLAG_LINE = "disable-model-invocation: true"
+# One git process per surface cost 502 processes for 80 surfaces, about 20 s on Windows against
+# the doctor's 10 s budget. A whole run reads the index in a fixed handful of calls instead.
+GIT_PROCESS_BUDGET = 6
+# Runs the generator in this interpreter and counts every git process it starts, through the
+# audit event subprocess raises for each one (a command-line string on Windows, a list elsewhere).
+COUNT_GIT = (
+    "import atexit, os, runpy, sys\n"
+    "calls = [0]\n"
+    "def hook(event, args):\n"
+    "    if event == 'subprocess.Popen':\n"
+    "        first = args[0] or (args[1].split()[0] if isinstance(args[1], str) else args[1][0])\n"
+    "        calls[0] += os.path.basename(os.fsdecode(first)).lower() in ('git', 'git.exe')\n"
+    "sys.addaudithook(hook)\n"
+    "atexit.register(lambda: sys.stderr.write('git processes: %d\\n' % calls[0]))\n"
+    "sys.argv = sys.argv[1:]\n"
+    "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+)
 
 
 def git(root, *args):
@@ -76,6 +94,15 @@ class AdapterGeneratorTest(unittest.TestCase):
             capture_output=True, text=True, timeout=60,
         )
         return result.returncode, result.stdout + result.stderr
+
+    def count_git(self, *args):
+        result = subprocess.run(
+            [sys.executable, "-c", COUNT_GIT, str(self.root / GENERATOR), *args, "--root", str(self.root)],
+            capture_output=True, text=True, timeout=120,
+        )
+        counted = [line for line in result.stderr.splitlines() if line.startswith("git processes: ")]
+        self.assertEqual(1, len(counted), result.stdout + result.stderr)
+        return result.returncode, result.stdout + result.stderr, int(counted[0].split(": ")[1])
 
     def write_manifest(self):
         (self.root / MANIFEST).write_text(json.dumps(self.manifest, indent=2) + "\n", encoding="utf-8")
@@ -193,6 +220,55 @@ class AdapterGeneratorTest(unittest.TestCase):
         else:
             # Elsewhere the filesystem mode stays the evidence, tracked or not.
             self.assertEqual(0, code, output)
+
+    def test_index_check_verdicts(self):
+        code, output = self.run_generator("--check", "--staged")
+        self.assertEqual(0, code, output)
+        self.assertIn("agent-adapters: clean (", output)
+        agents = self.root / "AGENTS.md"
+        original = agents.read_bytes()
+        agents.write_bytes(original + b"\n<!-- stale in the index -->\n")
+        git(self.root, "add", "--", "AGENTS.md")
+        agents.write_bytes(original)
+        code, output = self.run_generator("--check", "--staged")
+        self.assertEqual(1, code, output)
+        self.assertIn("generated surface stale: AGENTS.md", output)
+        self.assert_clean()
+        git(self.root, "add", "--", "AGENTS.md")
+        git(self.root, "update-index", "--chmod=+x", "--", "AGENTS.md")
+        code, output = self.run_generator("--check", "--staged")
+        self.assertEqual(1, code, output)
+        self.assertIn("generated surface wrong mode: AGENTS.md must be 100644", output)
+        git(self.root, "update-index", "--chmod=-x", "--", "AGENTS.md")
+        git(self.root, "rm", "-q", "--cached", "--", "GEMINI.md")
+        code, output = self.run_generator("--check", "--staged")
+        self.assertEqual(1, code, output)
+        self.assertIn("generated surface missing: GEMINI.md", output)
+        git(self.root, "add", "--", "GEMINI.md")
+        git(self.root, "update-index", "--chmod=-x", "--", GENERATOR)
+        code, output = self.run_generator("--check", "--staged")
+        self.assertEqual(1, code, output)
+        self.assertIn("staged generator must retain executable mode 100755", output)
+        git(self.root, "update-index", "--chmod=+x", "--", GENERATOR)
+        orphan = self.root / ".agents" / "skills" / "orphan-probe" / "SKILL.md"
+        orphan.parent.mkdir(parents=True)
+        orphan.write_bytes(original)
+        git(self.root, "add", "--", ".agents/skills/orphan-probe/SKILL.md")
+        orphan.unlink()
+        code, output = self.run_generator("--check", "--staged")
+        self.assertEqual(1, code, output)
+        self.assertIn("orphan generated surface: .agents/skills/orphan-probe/SKILL.md", output)
+        self.assertEqual(0, self.run_generator("--check")[0])
+
+    def test_a_run_starts_a_bounded_number_of_git_processes(self):
+        surfaces = sum(len(entries) for entries in self.manifest["generated_surfaces"].values())
+        self.assertGreater(surfaces, GIT_PROCESS_BUDGET * 10, "too few surfaces to tell the cases apart")
+        for args in (("--check", "--staged"), ("--check",), ("--write",)):
+            with self.subTest(args=args):
+                code, output, processes = self.count_git(*args)
+                self.assertEqual(0, code, output)
+                self.assertIn("agent-adapters: clean (", output)
+                self.assertLessEqual(processes, GIT_PROCESS_BUDGET, output)
 
 
 if __name__ == "__main__":

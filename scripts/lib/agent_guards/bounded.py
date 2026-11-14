@@ -8,10 +8,19 @@ second hook timeout. A timeout, a worker failure or a malformed answer denies.
 The worker only evaluates: it reads the guard call as JSON on stdin, prints the
 decision as JSON, and never runs the user command.
 
+The interpreter that starts the worker is sys.executable, which environment
+variables can point at another program. So the parent hands the worker a fresh
+random secret on stdin with each call and accepts only a well-formed answer that
+carries it back; any other output, a bare `null` included, denies. A party that
+controls this process's environment or Python path can still defeat the guard:
+it is a floor under command envelopes, not a fence.
+
 Fixtures: scripts/test-windows-guards.
 """
+import hmac
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -56,14 +65,20 @@ def _worker(name, args, kwargs):
     code = ("import sys; sys.path.insert(0, sys.argv[1]); "
             "from agent_guards.bounded import _worker_main; _worker_main()")
     lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    secret = secrets.token_hex(32)
     result = subprocess.run(
         [sys.executable, "-I", "-B", "-c", code, lib],
-        input=json.dumps([name, list(args), kwargs]), capture_output=True, text=True,
+        input=json.dumps([secret, name, list(args), kwargs]), capture_output=True, text=True,
         timeout=WORKER_TIMEOUT_SECONDS,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode != 0:
         raise RuntimeError("guard worker exited %d" % result.returncode)
-    decision = json.loads(result.stdout)
+    answer = json.loads(result.stdout)
+    if (not isinstance(answer, dict) or set(answer) != {"secret", "deny"}
+            or not isinstance(answer["secret"], str)
+            or not hmac.compare_digest(answer["secret"], secret)):
+        raise ValueError("guard worker answer lacks this call's secret")
+    decision = answer["deny"]
     if decision is None:
         return None
     if (not isinstance(decision, dict) or set(decision) != {"reason", "rule"}
@@ -75,6 +90,7 @@ def _worker(name, args, kwargs):
 
 def _worker_main():
     """Worker side of the protocol, started only by _worker()."""
-    name, args, kwargs = json.loads(sys.stdin.read())
+    secret, name, args, kwargs = json.loads(sys.stdin.read())
     deny = getattr(ENTRY_POINTS[name], name)(*args, **kwargs)
-    print(json.dumps(None if deny is None else {"reason": deny.reason, "rule": deny.rule}))
+    print(json.dumps({"secret": secret, "deny": None if deny is None else
+                      {"reason": deny.reason, "rule": deny.rule}}))

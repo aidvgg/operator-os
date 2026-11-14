@@ -162,8 +162,9 @@ near-miss behind it does not belong in this section.
   is the right direction, and it still left Codex unusable in the repository on Windows. Controls:
   `scripts/test-git-guard` passing in full on both platforms; `scripts/test-windows-guards`, which
   proves the Windows reading of a command, the time-budget worker that stands in for the missing
-  alarm signal and the byte-order mark cases; `scripts/test-agent-adapters`, which pins the
-  index-mode rule; and the `windows` job in `.github/workflows/ci.yml`, which runs those suites, the
+  alarm signal, the per-call secret that keeps a swapped worker from answering for it, and the
+  byte-order mark cases; `scripts/test-agent-adapters`, which pins the index-mode rule and caps the
+  git processes one check may start (one per surface had run past the doctor's time budget); and the `windows` job in `.github/workflows/ci.yml`, which runs those suites, the
   doctor, the adapter check and a `scripts/read-context` smoke on every pull request. Stated limit:
   the job covers the operator path only, the developer suites it lists stay Linux-only, macOS has no
   CI job, and no suite proves that a host actually runs the hooks on Windows.

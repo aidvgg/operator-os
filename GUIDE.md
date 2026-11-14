@@ -24,7 +24,9 @@ answering questions. After that, a normal day is a few sentences.
 
 - A Mac or a Linux computer. On Windows, install WSL first (Windows Subsystem for Linux, a free
   Microsoft feature that gives you a Linux terminal inside Windows) and do everything below inside
-  it. Windows without WSL is untested.
+  it. Without WSL, only the safety machinery is checked on Windows: the commit checks, the two
+  guards, the health check and the file generator, run through Git for Windows. The rest of the
+  setup has not been tried there. `SETUP.md` section 2 has the details.
 - Claude Code, the AI coding agent this was built for. Get it from
   https://claude.com/claude-code and follow the install steps there. It needs a Claude
   subscription or an API budget; that is the one running cost.

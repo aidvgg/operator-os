@@ -382,7 +382,7 @@ That regenerates every generated surface: the three agent entrypoints `AGENTS.md
 and `.github/copilot-instructions.md`, the two daily-log skill views, the three thin Claude
 commands `.claude/commands/standup.md`, `eod.md` and `weekly.md`, and one thin skill adapter per
 skill under both `.agents/skills/<name>/` and `.claude/skills/<name>/` (the `skill_adapters` rows in
-`ai/AGENT_ROUTES.json`; 66 surfaces in total as shipped). **Never hand-edit any of them.**
+`ai/AGENT_ROUTES.json`; 80 surfaces in total as shipped). **Never hand-edit any of them.**
 `repo-doctor` blocks a commit when they drift from what the generator would produce.
 `scripts/sync-agent-adapters --check` is the read-only version and prints
 `agent-adapters: clean (N generated surfaces)` when nothing has drifted, where N is the count of

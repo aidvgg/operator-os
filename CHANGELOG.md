@@ -51,8 +51,14 @@ section 7, Upgrades.
 - Where the platform has no alarm signal (Windows), each guard evaluates in an isolated worker
   process killed at a 7 second budget, below the hosts' 10 second hook timeout. A timeout, a worker
   failure or a malformed answer denies, and the worker only evaluates the call; it never runs the
-  user command. Where the alarm signal exists the guards run in process as before, with no time
-  budget.
+  user command. The worker is started from the interpreter path, which environment variables such
+  as `__PYVENV_LAUNCHER__` can point at another program, so the parent hands the worker a fresh
+  random secret on stdin with each call and accepts only a well-formed answer that carries it back;
+  any other output, a bare `null` included, denies. Where the alarm signal exists the guards run in
+  process as before, with no time budget.
+- A party that controls the hook process's environment or Python path can defeat the guards, at this
+  release and before it (a module placed on `PYTHONPATH` already could). The guards are a floor
+  under command envelopes, not a fence.
 - Both guard hooks read their input as strict UTF-8 and drop one leading byte-order mark. Windows
   PowerShell 5.1, which Codex runs hooks through on Windows, puts that mark before hook input, so
   both guards had denied every Codex call there. A marked envelope now gets the verdict of the same
@@ -87,6 +93,10 @@ section 7, Upgrades.
   from the mode recorded in the git index, because the filesystem has no Unix modes (a path git does
   not track reads as a plain file). Elsewhere the filesystem mode is still the evidence. Both tools
   now build repository-relative paths with forward slashes on every platform.
+- `scripts/sync-agent-adapters` reads the git index once per run and every staged file through one
+  `git cat-file` process, so a check starts a fixed handful of git processes instead of several per
+  generated surface. A git process costs tens of milliseconds on Windows, and the per-surface reads
+  had put the staged check past the doctor's 10 second budget, which blocked commits there.
 - The doctor's result cache is off on Windows, because uid and mode bits cannot prove the cache
   private there; every run scans in full.
 - Both git hooks pick `python3`, fall back to `python`, require 3.9 or newer and block with a plain
@@ -122,15 +132,17 @@ section 7, Upgrades.
   the five above set `user_invoked`. `skills/VENDORED.md` holds their provenance, the one
   modification (the added licence file) and seven local corrections that say how this repository
   reads them.
-- `scripts/test-windows-guards`: worker verdict parity, deny on a stuck, failed or malformed worker,
+- `scripts/test-windows-guards`: worker verdict parity, deny on a stuck, failed or malformed worker
+  or on an answer without the call's secret,
   the in-process path where the alarm exists, the byte-order-mark cases through the real hook files,
   and a check that every Codex hook has a Windows form; on Windows only, the native hook boot, a
-  stuck worker through the real hook, the backslash and short-name spellings, and a parse of each
-  Windows form by Windows PowerShell itself.
+  stuck worker through the real hook, the backslash and short-name spellings, the two interpreter
+  variables that swap the worker for a program printing `null` (through both hooks and
+  `scripts/agent-guard`), and a parse of each Windows form by Windows PowerShell itself.
 - `scripts/test-agent-adapters`: drives the generator's command line on a throwaway copy of the
   repository for the `user_invoked` flag (rendered on both hosts, malformed values rejected,
-  disagreement caught, unflagged rows unchanged, flagged rows carrying it) and the Windows mode
-  rule.
+  disagreement caught, unflagged rows unchanged, flagged rows carrying it), the Windows mode
+  rule, the verdicts of the staged check, and a cap on the git processes one run may start.
 - A `windows` CI job on `windows-latest`: the guard suite, the Windows guard suite, the doctor, the
   adapter check, the adapter suite and a `scripts/read-context` smoke in both slash spellings. The
   developer suites that need symlink privilege, `os.getuid` or the Unix-only `termios` module, or
