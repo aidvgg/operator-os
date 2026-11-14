@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Windows behaviour of the two PreToolUse guards.
+
+Where the platform has no alarm signal (Windows), the guards evaluate in an
+isolated worker interpreter that is killed at a time budget. This suite proves:
+
+  1. the worker returns the same verdict and reason as an in-process call,
+  2. a stuck worker is killed and the call DENIES,
+  3. a failed worker or a malformed worker answer DENIES,
+  4. where the alarm signal exists, evaluation stays in process (no worker),
+  5. on Windows only: both hooks boot natively, route through the worker,
+     deny a stuck worker through the real hook, and deny the backslash and
+     drive-letter spellings of a protected path.
+
+Sections 1 to 4 force the worker path by hiding the alarm signal, so they run
+on every platform; section 5 skips cleanly off Windows. No case reads a
+protected file: the guards only compare path spellings.
+Run: scripts/test-windows-guards (python scripts/test-windows-guards on Windows).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB = os.path.join(ROOT, "scripts", "lib")
+HOOKS = os.path.join(ROOT, ".claude", "hooks")
+sys.path.insert(0, LIB)
+
+from agent_guards import bounded, env, git  # noqa: E402
+
+NO_ALARM = SimpleNamespace()
+WINDOWS = os.name == "nt"
+
+CASES = (
+    ("check_git_command", ["git status"], {}, False),
+    ("check_git_command", ["git reset --hard"], {}, True),
+    ("evaluate_git_envelope",
+     [{"tool_name": "Bash", "tool_input": {"command": "git clean -fd"}}], {}, True),
+    ("check_env_command", ["git status"], {"project_root": ROOT}, False),
+    ("check_env_command", ["cat .env.local"], {"project_root": ROOT}, True),
+    ("check_env_tool", ["Read", {"file_path": ".env.local"}],
+     {"project_root": ROOT, "cwd": ROOT}, True),
+    ("evaluate_env_envelope",
+     [{"tool_name": "Read", "tool_input": {"file_path": "README.md"}}],
+     {"project_root": ROOT}, False),
+)
+
+
+def in_process(name, args, kwargs):
+    module = env if "_env_" in name else git
+    return getattr(module, name)(*args, **kwargs)
+
+
+def stuck_library(directory):
+    """A copy of scripts/lib whose worker entry sleeps past any budget."""
+    lib = os.path.join(directory, "scripts", "lib")
+    shutil.copytree(LIB, lib, ignore=shutil.ignore_patterns("__pycache__"))
+    with open(os.path.join(lib, "agent_guards", "bounded.py"), "a",
+              encoding="utf-8") as handle:
+        handle.write("\nWORKER_TIMEOUT_SECONDS = 0.5\n\n\n"
+                     "def _worker_main():\n    import time\n    time.sleep(30)\n")
+    return lib
+
+
+class WorkerTest(unittest.TestCase):
+    def test_worker_matches_in_process_verdicts(self):
+        for name, args, kwargs, denied in CASES:
+            with self.subTest(name=name, args=args):
+                expected = in_process(name, args, kwargs)
+                self.assertEqual(denied, bool(expected))
+                with mock.patch.object(bounded, "signal", NO_ALARM), \
+                        mock.patch.object(bounded.subprocess, "run",
+                                          wraps=subprocess.run) as run:
+                    got = bounded.evaluate(name, *args, **kwargs)
+                self.assertEqual(1, run.call_count)
+                self.assertEqual(denied, bool(got))
+                if denied:
+                    self.assertEqual(expected.reason, got.reason)
+                    self.assertEqual(expected.rule, got.rule)
+
+    def test_stuck_worker_is_killed_and_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-worker-timeout-") as temp:
+            stuck_module = os.path.join(stuck_library(temp), "agent_guards", "bounded.py")
+            for name, args, kwargs, _ in (CASES[0], CASES[3]):
+                with self.subTest(name=name):
+                    started = time.monotonic()
+                    with mock.patch.object(bounded, "signal", NO_ALARM), \
+                            mock.patch.object(bounded, "__file__", stuck_module), \
+                            mock.patch.object(bounded, "WORKER_TIMEOUT_SECONDS", 0.5):
+                        denied = bounded.evaluate(name, *args, **kwargs)
+                    self.assertTrue(denied)
+                    self.assertEqual("fail-closed", denied.rule)
+                    self.assertIn("too large to check in time", denied.reason)
+                    self.assertIn("failing closed", denied.reason)
+                    self.assertLess(time.monotonic() - started, 10)
+
+    def test_failed_worker_or_malformed_answer_denies(self):
+        answers = [(1, "null"), (1, ""), (0, ""), (0, "not json"), (0, "{}"),
+                   (0, "false"), (0, "[]"), (0, '{"reason": "", "rule": null}'),
+                   (0, '{"reason": "x", "rule": 3}'),
+                   (0, '{"reason": "x", "rule": null, "extra": 1}')]
+        for code, output in answers:
+            for name, args, kwargs, _ in (CASES[0], CASES[3]):
+                with self.subTest(code=code, output=output, name=name), \
+                        mock.patch.object(bounded, "signal", NO_ALARM), \
+                        mock.patch.object(bounded.subprocess, "run", return_value=(
+                            SimpleNamespace(returncode=code, stdout=output, stderr=""))):
+                    denied = bounded.evaluate(name, *args, **kwargs)
+                    self.assertTrue(denied)
+                    self.assertEqual("fail-closed", denied.rule)
+                    self.assertIn("guard worker failed", denied.reason)
+
+    def test_worker_that_cannot_start_denies(self):
+        with mock.patch.object(bounded, "signal", NO_ALARM), \
+                mock.patch.object(bounded.subprocess, "run", side_effect=OSError("boom")):
+            denied = bounded.evaluate("check_git_command", "git status")
+        self.assertEqual("fail-closed", denied.rule)
+        self.assertIn("guard worker failed", denied.reason)
+
+    @unittest.skipUnless(hasattr(__import__("signal"), "SIGALRM"),
+                         "platform has no alarm signal")
+    def test_alarm_platform_evaluates_in_process(self):
+        with mock.patch.object(bounded.subprocess, "run",
+                               side_effect=AssertionError("worker started")):
+            for name, args, kwargs, denied in CASES:
+                with self.subTest(name=name, args=args):
+                    got = bounded.evaluate(name, *args, **kwargs)
+                    expected = in_process(name, args, kwargs)
+                    self.assertEqual(denied, bool(got))
+                    self.assertEqual(getattr(expected, "reason", None),
+                                     getattr(got, "reason", None))
+
+
+def run_hook(hook_path, payload):
+    result = subprocess.run([sys.executable, hook_path], input=payload,
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        raise AssertionError("hook exited %d: %s" % (result.returncode, result.stderr))
+    if not result.stdout.strip():
+        return "allow", ""
+    response = json.loads(result.stdout)["hookSpecificOutput"]
+    return response["permissionDecision"], response["permissionDecisionReason"]
+
+
+def short_path(path):
+    """The 8.3 spelling of an existing path, or the path itself without one."""
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, len(buffer))
+    return buffer.value if 0 < size < len(buffer) else path
+
+
+@unittest.skipUnless(WINDOWS, "native Windows hook boot and path spellings")
+class NativeWindowsTest(unittest.TestCase):
+    def test_hooks_boot_and_route_through_the_worker(self):
+        cases = (
+            ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
+                                    "tool_input": {"command": "echo hi"}}, "allow", ""),
+            ("deny-env-access.py", {"tool_name": "Read", "cwd": ROOT,
+                                    "tool_input": {"file_path": ".env.local"}},
+             "deny", ".env files hold live API keys"),
+            ("deny-destructive-git.py", {"tool_name": "Bash",
+                                         "tool_input": {"command": "git status"}},
+             "allow", ""),
+            ("deny-destructive-git.py", {"tool_name": "Bash",
+                                         "tool_input": {"command": "git reset --hard"}},
+             "deny", "destructive-git guard"),
+        )
+        for hook, envelope, verdict, reason in cases:
+            with self.subTest(hook=hook, envelope=envelope):
+                got, why = run_hook(os.path.join(HOOKS, hook), json.dumps(envelope))
+                self.assertEqual(verdict, got)
+                self.assertIn(reason, why)
+        for hook in ("deny-env-access.py", "deny-destructive-git.py"):
+            with self.subTest(hook=hook, envelope="malformed"):
+                got, why = run_hook(os.path.join(HOOKS, hook), "not json")
+                self.assertEqual("deny", got)
+                self.assertIn("malformed hook input", why)
+
+    def test_hook_with_a_stuck_worker_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-hook-timeout-") as temp:
+            stuck_library(temp)
+            os.makedirs(os.path.join(temp, ".git"))
+            os.makedirs(os.path.join(temp, ".claude", "hooks"))
+            for hook in ("deny-env-access.py", "deny-destructive-git.py"):
+                with self.subTest(hook=hook):
+                    copied = os.path.join(temp, ".claude", "hooks", hook)
+                    shutil.copy2(os.path.join(HOOKS, hook), copied)
+                    started = time.monotonic()
+                    got, why = run_hook(copied, json.dumps(
+                        {"tool_name": "Bash", "tool_input": {"command": "git status"}}))
+                    self.assertEqual("deny", got)
+                    self.assertIn("too large to check in time", why)
+                    self.assertLess(time.monotonic() - started, 10)
+
+    def test_backslash_and_drive_letter_spellings_deny(self):
+        commands = [
+            'ls "%s"\\.e*' % ROOT,
+            'ls "%s\\.claude\\..\\.e*"' % ROOT,
+            "cat '%s'/.e*" % ROOT.replace("\\", "/"),
+        ]
+        short = short_path(ROOT)
+        if short != ROOT:
+            commands.append('ls "%s\\.e*"' % short)
+            commands.append("ls %s\\.claude/../.e*" % short)
+        for command in commands:
+            with self.subTest(command=command):
+                denied = bounded.evaluate("check_env_command", command, project_root=ROOT)
+                self.assertTrue(denied)
+                self.assertIsNone(denied.rule, denied.reason)
+        for command in ('ls "%s"\\docs\\*.md' % ROOT, "git status"):
+            with self.subTest(command=command):
+                self.assertIsNone(
+                    bounded.evaluate("check_env_command", command, project_root=ROOT))
+
+
+if __name__ == "__main__":
+    unittest.main()

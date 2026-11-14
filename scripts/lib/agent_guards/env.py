@@ -267,6 +267,9 @@ def scoped_candidates(scope, cwd, allow_parent=False):
 
 def normalize_glob_dot_segments(pattern):
     """Collapse literal dot segments; wildcard parents are indeterminate."""
+    # A drive-anchored Windows glob is absolute too, and realpath must see it
+    # whole so an 8.3 short spelling resolves to the protected long name.
+    drive, pattern = os.path.splitdrive(pattern)
     absolute = pattern.startswith("/")
     components = []
     for component in pattern.split("/"):
@@ -283,7 +286,7 @@ def normalize_glob_dot_segments(pattern):
             components.append(component)
     normalized = "/".join(components)
     if absolute:
-        return os.path.realpath("/" + normalized).replace(os.sep, "/")
+        return os.path.realpath(drive + "/" + normalized).replace(os.sep, "/")
     return normalized or "."
 
 
@@ -498,13 +501,40 @@ def strip_quoted_heredoc_bodies(command):
     return "\n".join(out)
 
 
-def shell_tokens(command):
+def shell_tokens(command, escape="\\"):
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
     lexer.whitespace_split = True
+    lexer.escape = escape
     return list(lexer)
 
 
-def expand_shell_tilde(value, current):
+def shell_token_lists(command):
+    """POSIX tokens, plus on Windows a backslash-literal reading of the same line.
+
+    Bash reads an unquoted backslash as an escape, but a native Windows shell
+    keeps it as a path separator, so C:\\repo\\.e* is scanned both ways. The
+    second reading only adds hits: if it cannot be parsed, the POSIX reading
+    already passed and stands.
+    """
+    try:
+        yield shell_tokens(command)
+    except ValueError:
+        raise FailClosed("command could not be parsed (unbalanced quoting)")
+    if os.name == "nt" and "\\" in command:
+        try:
+            yield shell_tokens(command, escape="")
+        except ValueError:
+            pass
+
+
+def tilde_homes():
+    """Home readings of ~: bash uses HOME, but ntpath.expanduser ignores HOME on
+    Windows, so there both readings are scanned. None means expanduser."""
+    home = os.environ.get("HOME")
+    return (None, home) if os.name == "nt" and home else (None,)
+
+
+def expand_shell_tilde(value, current, home=None):
     """Resolve literal home/current-directory tildes without shell execution."""
     if value == "~+" or value.startswith("~+/"):
         return current + value[2:]
@@ -512,12 +542,14 @@ def expand_shell_tilde(value, current):
         return None
     if (value == "~" or value.startswith("~/")
             or re.match(r"^~[^/]+(?:/|$)", value)):
+        if home and value[1:2] in ("", "/"):
+            return home + value[1:]
         expanded = os.path.expanduser(value)
         return None if expanded == value else expanded
     return value
 
 
-def shell_scopes(tokens):
+def shell_scopes(tokens, home=None):
     """Track literal cd targets conservatively across one shell envelope."""
     scopes = [PROJECT_ROOT]
     current = PROJECT_ROOT
@@ -539,7 +571,7 @@ def shell_scopes(tokens):
         target = tokens[target_index]
         if target == "-" or target in {";", "&&", "||", "|", "&"}:
             continue
-        target = expand_shell_tilde(target, current)
+        target = expand_shell_tilde(target, current, home)
         if target is None:
             return None
         current = os.path.realpath(
@@ -557,14 +589,14 @@ def shell_command_hits(command):
     normalized_variants = normalize_shell_variables(quote_normalized)
     if normalized_variants is None:
         raise FailClosed("command too complex to analyze")
-    for normalized in normalized_variants:
-        try:
-            tokens = shell_tokens(normalized)
-        except ValueError:
-            raise FailClosed("command could not be parsed (unbalanced quoting)")
-        scopes = shell_scopes(tokens)
-        if scopes is None:
-            raise FailClosed("could not resolve a directory change")
+    for tokens in (tokens for normalized in normalized_variants
+                   for tokens in shell_token_lists(normalized)):
+        scopes = []
+        for home in tilde_homes():
+            found = shell_scopes(tokens, home)
+            if found is None:
+                raise FailClosed("could not resolve a directory change")
+            scopes.extend(scope for scope in found if scope not in scopes)
         for token in tokens:
             expansions = expand_braces(token)
             if expansions is None:
@@ -576,10 +608,11 @@ def shell_command_hits(command):
                 for form in shell_glob_forms(expanded):
                     if any(meta in form for meta in GLOB_META):
                         for scope in scopes:
-                            tilde_form = expand_shell_tilde(form, scope)
-                            if tilde_form is None or glob_hits(
-                                    tilde_form, scope, scope):
-                                return True
+                            for home in tilde_homes():
+                                tilde_form = expand_shell_tilde(form, scope, home)
+                                if tilde_form is None or glob_hits(
+                                        tilde_form, scope, scope):
+                                    return True
     return False
 
 

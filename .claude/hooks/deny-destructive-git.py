@@ -45,8 +45,10 @@ truly requiring these commands is operator-at-the-keyboard work (a real
 terminal, not the `!` prefix, which routes through this guard too).
 
 Implementation: thin stdin adapter over scripts/lib/agent_guards.git (shared
-with the scripts/agent-guard CLI). Denied classes and reason strings live
-there. A missing or broken library, invalid JSON or any internal error prints
+with the scripts/agent-guard CLI), called through agent_guards.bounded, which
+runs the check in a worker killed at a time budget where the platform has no
+alarm signal (Windows). Denied classes and reason strings live in the
+library. A missing or broken library, invalid JSON or any internal error prints
 a fail-closed deny, never a crash: a hook that exits without JSON fails open
 on Claude Code and Grok.
 """
@@ -77,7 +79,7 @@ def fail_closed(detail):
 
 try:
     from agent_guards.common import pretooluse_deny_payload
-    from agent_guards.git import evaluate_git_envelope
+    from agent_guards.bounded import evaluate
 except Exception:
     fail_closed("guard library failed to load")
 
@@ -87,7 +89,7 @@ except Exception:
     fail_closed("malformed hook input")
 
 try:
-    deny = evaluate_git_envelope(data)
+    deny = evaluate("evaluate_git_envelope", data)
 except Exception:
     fail_closed("internal error")
 if deny:
