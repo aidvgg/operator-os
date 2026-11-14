@@ -20,7 +20,7 @@ Written for this operation. These are the ones that carry write licences and ver
 - `onboard` - takes a fresh clone from the shipped demo to one person's business: first-run steps, a plain-language interview one question at a time, the rebrand, the demo wipe, verification with the repo's own scripts, and the first commit. `/onboard` in Claude Code, `$onboard` in Codex, or just say "Set up Operator OS for me". Never reads the payment or key files, never pushes. Its replacement files for the registers and the core live in `skills/onboard/templates/`.
 - `decision-gauntlet` - chat-only stress test of an idea, plan, price or build, one judgment question per turn. Writes nothing; ends with a non-authorizing `CHAT-ONLY` recommendation.
 - `call-debrief` - a call, transcript or recollection into eight evidence-bounded sections, with durable facts and real commitments routed into existing owners. No transcript vault or call registry.
-- `run-coding-session` - coding work in another repository or a greenfield build: baseline, frozen task contract, executable gates, fresh-context evaluation. Its net line budget is opt-in and installed by the operator only.
+- `run-coding-session` - plans and builds substantial coding work here, in another repository or greenfield: baseline, `grill-me` interview, spec and tickets, frozen task contract, one fresh builder per ticket, executable gates, one fresh-context evaluation of the finished build. Not for a one- or two-file fix. Its net line budget is opt-in and installed by the operator only.
 
 ## Vendored reference library (24)
 

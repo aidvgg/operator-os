@@ -179,8 +179,8 @@ a vendored file disagree, the note wins here.
    does not ship one (see the skip list below).
 4. **Who commits.** `implement` says to commit the work to the current branch. When the target is
    this operating repository, the session that spawned the builder commits, never the subagent.
-   That follows the commit protocol in `CLAUDE.md`, under which a subagent's `knowledge/` write is
-   committed by the parent session that spawned it; a builder's code is handled the same way.
+   The commit protocol in `CLAUDE.md` says this for a subagent's `knowledge/` write;
+   `run-coding-session` applies the same rule to a builder's code.
 5. **Where specs and tickets go.** `to-spec` and `to-tickets` publish to an issue tracker set up by
    `setup-matt-pocock-skills`. Here they write plain files in the task's folder unless the operator
    names an issue tracker for that repository, so their prompt to run the setup skill first does not

@@ -732,9 +732,11 @@ turn. Writes nothing; ends with a non-authorizing `CHAT-ONLY SURVIVES`, `DIES` o
 **call-debrief** - turns a call, transcript or recollection into eight evidence-bounded sections and
 routes durable facts and real commitments into their existing owner files. No transcript vault.
 
-**run-coding-session** - coding work in another repository, or a greenfield build: baseline first,
-a frozen task contract, executable gates, fresh-context evaluation. Its line budget is opt-in (see
-the optional table in section 2).
+**run-coding-session** - plans and builds substantial coding work, here, in another repository or
+greenfield: baseline first, a `grill-me` interview, a spec and tickets in the task folder, a frozen
+task contract, one fresh builder per ticket with a commit each, executable gates, and one
+fresh-context evaluation of the finished build. Not for a one- or two-file fix. Its line budget is
+opt-in (see the optional table in section 2).
 
 **The vendored craft library** - 24 third-party reference skills for copy, page types, CRO, SEO,
 design-engineering, and planning and building code (`grill-me`, `grilling`, `to-spec`,

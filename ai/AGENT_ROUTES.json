@@ -557,14 +557,14 @@
         "skill": "run-coding-session",
         "canonical_skill": "skills/run-coding-session/SKILL.md",
         "tier": "first-party",
-        "trigger": "Run coding work in another repository or initialize a greenfield software project. Baseline existing repos before questions, adapt the harness, freeze task contracts, and require executable gates plus fresh-context evaluation."
+        "trigger": "Plan and build substantial coding work here, in another repo or greenfield: baseline, grill-me interview, spec and tickets, one fresh builder per ticket, executable gates, fresh-context evaluation. Not for a one- or two-file fix."
       },
       {
         "path": ".claude/skills/run-coding-session/SKILL.md",
         "skill": "run-coding-session",
         "canonical_skill": "skills/run-coding-session/SKILL.md",
         "tier": "first-party",
-        "trigger": "Run coding work in another repository or initialize a greenfield software project. Baseline existing repos before questions, adapt the harness, freeze task contracts, and require executable gates plus fresh-context evaluation."
+        "trigger": "Plan and build substantial coding work here, in another repo or greenfield: baseline, grill-me interview, spec and tickets, one fresh builder per ticket, executable gates, fresh-context evaluation. Not for a one- or two-file fix."
       },
       {
         "path": ".agents/skills/schema-markup/SKILL.md",
