@@ -10,19 +10,26 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
      parent's per-call secret DENIES, a bare `null` included,
   4. where the alarm signal exists, evaluation stays in process (no worker),
   5. on Windows only: both hooks boot natively, route through the worker,
-     deny a stuck worker through the real hook, deny the backslash and
-     drive-letter spellings of a protected path, and deny when an interpreter
+     deny a stuck worker through the real hook, deny the backslash,
+     drive-letter and Git Bash (/c/...) spellings of a protected path and the
+     8.3 short name of a protected file (a dummy fixture in a temporary
+     directory) while a name that only looks short is judged by its real
+     name, and deny when an interpreter
      variable swaps the worker for a program that prints `null`, through
      both hooks and scripts/agent-guard,
   6. both real hooks give an envelope behind a UTF-8 byte-order mark (what a
      Windows PowerShell pipe delivers) the verdict of the same envelope
      without it, and still deny every other malformed input,
   7. every Codex hook has a Windows command form free of POSIX-only syntax,
-     which Windows PowerShell parses (the parse check runs on Windows only).
+     which Windows PowerShell parses (the parse check runs on Windows only),
+  8. the host hooks start the guards with `python3` alone, so on Windows the
+     doctor prints one soft line when `python3` is absent, the Microsoft Store
+     alias or older than 3.9, nothing when it is real, and nothing elsewhere.
 
 Sections 1 to 4 force the worker path by hiding the alarm signal, so they run
 on every platform; section 5 skips cleanly off Windows. No case reads a
-protected file: the guards only compare path spellings.
+protected file: the guards compare path spellings, and the short-name cases
+only resolve the name of a dummy fixture.
 Run: scripts/test-windows-guards (python scripts/test-windows-guards on Windows).
 """
 import json
@@ -309,6 +316,58 @@ class CodexWindowsCommandTest(unittest.TestCase):
             'python3 "x" 2>&1 || true'), 0, "the parser check cannot see the defect")
 
 
+DOCTOR = os.path.join(ROOT, "scripts", "repo-doctor")
+GUARD_PYTHON3 = "guard-python3: the agent guards are started with `python3`"
+
+
+def fake_python3(directory, body):
+    """A `python3` on PATH that runs `body` (a batch or sh line) instead of Python."""
+    os.makedirs(directory)
+    name = os.path.join(directory, "python3.cmd" if WINDOWS else "python3")
+    with open(name, "w", encoding="ascii", newline="\r\n" if WINDOWS else "\n") as handle:
+        handle.write(("@echo off\n" if WINDOWS else "#!/bin/sh\n") + body + "\n")
+    os.chmod(name, 0o755)
+    return directory
+
+
+class DoctorGuardPython3Test(unittest.TestCase):
+    """The host hooks start the agent guards with `python3` alone; on Windows the doctor
+    says so when `python3` is not a real Python 3.9 or newer."""
+
+    def doctor(self, path_dirs):
+        with tempfile.TemporaryDirectory(prefix="doctor-python3-") as temp:
+            subprocess.run(["git", "init", "-q", temp], check=True)
+            git_dir = os.path.dirname(shutil.which("git"))
+            result = subprocess.run(
+                [sys.executable, DOCTOR, "--uncached"], cwd=temp, capture_output=True,
+                text=True, timeout=120,
+                env=dict(os.environ, PATH=os.pathsep.join(path_dirs + [git_dir])))
+        lines = [line for line in result.stdout.splitlines() if GUARD_PYTHON3 in line]
+        return result.returncode, lines, result.stdout + result.stderr
+
+    def test_line_follows_whether_python3_is_real(self):
+        with tempfile.TemporaryDirectory(prefix="python3-shims-") as temp:
+            launch = '"%s" %s' % (sys.executable, "%*" if WINDOWS else '"$@"')
+            real = fake_python3(os.path.join(temp, "real"), launch if WINDOWS else "exec " + launch)
+            stub = fake_python3(os.path.join(temp, "stub"),
+                                "echo Python was not found & exit /b 49" if WINDOWS
+                                else "echo Python was not found; exit 49")
+            old = fake_python3(os.path.join(temp, "old"), "echo %d" % 0x030800F0)
+            code, lines, output = self.doctor([real])
+            self.assertEqual([], lines, output)
+            cases = [("absent", []), ("store alias stub", [stub]), ("too old", [old])]
+            store = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
+            if WINDOWS and os.path.isfile(os.path.join(store, "python3.exe")):
+                cases.append(("this machine's store alias", [store]))
+            for name, path_dirs in cases:
+                with self.subTest(python3=name):
+                    got_code, lines, output = self.doctor(path_dirs)
+                    self.assertEqual(code, got_code, output)
+                    self.assertEqual(1 if WINDOWS else 0, len(lines), output)
+                    if WINDOWS:
+                        self.assertIn("will not start", lines[0])
+
+
 def short_path(path):
     """The 8.3 spelling of an existing path, or the path itself without one."""
     import ctypes
@@ -419,6 +478,75 @@ class NativeWindowsTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(
                     bounded.evaluate("check_env_command", command, project_root=ROOT))
+
+    def test_git_bash_drive_spellings_deny(self):
+        # Git Bash spells C:/x as /c/x; Cygwin and some MSYS setups as /cygdrive/c/x.
+        fwd = ROOT.replace("\\", "/")
+        rest = fwd[2:]
+        for prefix in ("/" + fwd[0].lower(), "/" + fwd[0].upper(),
+                       "/cygdrive/" + fwd[0].lower()):
+            for command in ('cat "%s%s"/.e*' % (prefix, rest),
+                            'cd "%s%s/scripts" && cat ../.e*' % (prefix, rest),
+                            "cd %s%s; cat ./.e*" % (prefix, rest),
+                            'cd %s; cat "%s"/.e*' % (prefix, rest[1:]),
+                            'ls "%s%s/.claude/../.e*"' % (prefix, rest)):
+                with self.subTest(command=command):
+                    denied = bounded.evaluate("check_env_command", command, project_root=ROOT)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+            for command in ('ls "%s%s"/docs/*.md' % (prefix, rest),
+                            'cd "%s%s/scripts" && ls ../docs/*.md' % (prefix, rest)):
+                with self.subTest(command=command):
+                    self.assertIsNone(
+                        bounded.evaluate("check_env_command", command, project_root=ROOT))
+
+    def test_short_file_name_of_a_protected_file_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-short-name-") as temp:
+            root = os.path.realpath(temp)
+            os.makedirs(os.path.join(root, ".git"))
+            os.makedirs(os.path.join(root, "scripts"))
+            dummy = os.path.join(root, ".env.local")
+            with open(dummy, "w", encoding="ascii") as handle:
+                handle.write("DUMMY_FIXTURE=1\n")
+            alias = os.path.basename(short_path(dummy))
+            if alias == ".env.local":
+                self.skipTest("this volume does not generate 8.3 short names")
+            fwd = root.replace("\\", "/")
+            msys = "/" + fwd[0].lower() + fwd[2:]
+            for command in ("cat " + alias, "cat ./" + alias, "type " + alias.lower(),
+                            "cd scripts && cat ../" + alias,
+                            'cat "%s/%s"' % (fwd, alias), 'cat "%s/%s"' % (msys, alias),
+                            'cd "%s/scripts"; cat ../%s' % (msys, alias)):
+                with self.subTest(command=command):
+                    denied = bounded.evaluate("check_env_command", command, project_root=root)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+            for tool, tool_input in (("Read", {"file_path": root + "\\" + alias}),
+                                     ("Glob", {"pattern": alias, "path": root})):
+                with self.subTest(tool=tool):
+                    denied = bounded.evaluate("check_env_tool", tool, tool_input,
+                                              project_root=root, cwd=root)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+
+    def test_names_that_only_look_short_are_judged_by_their_real_name(self):
+        with tempfile.TemporaryDirectory(prefix="guard-short-lookalike-") as temp:
+            root = os.path.realpath(temp)
+            os.makedirs(os.path.join(root, ".git"))
+            for name in ("ENV~1.LOC", "notes.long-name.txt"):
+                with open(os.path.join(root, name), "w", encoding="ascii") as handle:
+                    handle.write("plain\n")
+            commands = ["cat ENV~1.LOC", "cat ./ENV~1.LOC", "cat NOFILE~1.TXT"]
+            alias = os.path.basename(short_path(os.path.join(root, "notes.long-name.txt")))
+            if alias != "notes.long-name.txt":
+                commands.append("cat " + alias)
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertIsNone(
+                        bounded.evaluate("check_env_command", command, project_root=root))
+            self.assertIsNone(bounded.evaluate(
+                "check_env_tool", "Read", {"file_path": root + "\\ENV~1.LOC"},
+                project_root=root, cwd=root))
 
 
 if __name__ == "__main__":

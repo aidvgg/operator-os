@@ -73,8 +73,11 @@ says; for everything else use WSL.
 `windows` job checks them on every pull request. Four things to know:
 
 - Install Git for Windows. Its bundled shell, Git Bash, is the shell git runs the hooks in, and
-  the one to type this file's commands into. The hooks take `python3` or `python`, whichever is
-  3.9 or newer.
+  the one to type this file's commands into. The git hooks take `python3` or `python`, whichever
+  is 3.9 or newer. The agent guards do not fall back: the host hook commands start them with
+  `python3` only, so make sure `python3` runs a real Python 3.9 or newer, not the Microsoft Store
+  alias. Without one the guards do not start. `scripts/repo-doctor` prints a soft
+  `guard-python3` line when `python3` is not a real Python 3.9 or newer.
 - The scripts have no file extension, so Windows cannot start them as programs. Call each one
   through Python: read every `scripts/<name>` command in this file as `python scripts/<name>`,
   for example `python scripts/repo-doctor`.

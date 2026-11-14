@@ -22,6 +22,10 @@ section 7, Upgrades.
 - Windows, hook line endings. After merging the tag the hooks are already stored LF and no step is
   needed. After the patch path (a copy with no shared history), run `git ls-files --eol .githooks/`
   and, if any line does not show `w/lf`, run the two commands `SETUP.md` section 7 step 3 gives.
+- Windows, Python. The git hooks fall back to `python`; the agent guards are started with `python3`
+  by the host hook commands and do not fall back. Make sure `python3` is a real Python 3.9 or newer,
+  not the Microsoft Store alias, or the guards do not start. `scripts/repo-doctor` says so with a
+  soft `guard-python3` line when it is not.
 - Codex: `.codex/hooks.json` changed, so re-arm hook trust in `/hooks` (step 7 of the procedure).
 - `run-coding-session` works differently. Its interview has no question cap, a build commits once
   per accepted ticket, and one fresh evaluator judges the finished build. The coding row of the task
@@ -48,6 +52,12 @@ section 7, Upgrades.
   Windows a command holding a backslash is now also read with the backslash as a literal separator,
   and drive-anchored globs are resolved like POSIX absolute ones. Both changes only add hits.
   `scripts/test-git-guard` is unchanged and passes all 412 assertions on Windows and Linux.
+- On Windows the env guard also allowed a key-file read spelled the way Git Bash spells a drive
+  (`/c/...`, any drive letter in either case, and `/cygdrive/c/...`) or by the file's 8.3 short name
+  (such as `ENV~1.LOC`), and each of those commands really reads the file; it now denies them.
+  Wherever it resolves a path, a glob or a `cd` target, the guard also judges the drive reading of
+  such a path, and a file name that looks short and exists on disk is judged by its real long name.
+  Both only add hits, and a file whose name merely looks short is judged by its own name.
 - Where the platform has no alarm signal (Windows), each guard evaluates in an isolated worker
   process killed at a 7 second budget, below the hosts' 10 second hook timeout. A timeout, a worker
   failure or a malformed answer denies, and the worker only evaluates the call; it never runs the
@@ -68,9 +78,12 @@ section 7, Upgrades.
 - Not verified: Codex and Grok Build actually running the guard hooks on Windows (whether Codex
   honours `commandWindows`, and `.grok/hooks/guards.json` keeps its POSIX-only form); the first
   hosted run of the new `windows` CI job; Python older than 3.13 on Windows. On Windows the env
-  guard reads a command the way a POSIX shell would, plus the literal-backslash reading above. It
-  does not parse PowerShell or cmd syntax, so the floor-not-fence limit in `SETUP.md` section 5
-  applies there with more force.
+  guard reads a command the way a POSIX shell would, plus the literal-backslash, Git Bash drive and
+  short-name readings above. Still not covered there: the PowerShell extended-length (`\\?\C:\...`)
+  and administrative-share (`\\localhost\C$\...`) spellings, Git Bash mount points other than the
+  drive letters (such as `/tmp`), and a wildcard written against a short name. The guard does not
+  parse PowerShell or cmd syntax, so the floor-not-fence limit in `SETUP.md` section 5 applies there
+  with more force.
 
 ### Changed
 

@@ -213,6 +213,27 @@ def path_token_hits(value):
     return bool(PATH_TOKEN.search(unquote(value).replace("\\", "/")))
 
 
+GIT_BASH_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/|$)")
+SHORT_NAME = re.compile(r"[^~/\\]~[0-9]")
+
+
+def git_bash_reading(value):
+    """On Windows, Git Bash reads /c/x (and /cygdrive/c/x) as C:/x. Callers judge
+    this reading beside the original one, so it only adds hits."""
+    if os.name != "nt" or not isinstance(value, str):
+        return value
+    return GIT_BASH_DRIVE.sub(r"\1:/", value)
+
+
+def long_name_hits(path, base):
+    """On Windows an existing 8.3 alias (ENV~1.LOC) opens the long-named file,
+    so the real name of a short-looking file name is judged too."""
+    if os.name != "nt" or not SHORT_NAME.search(path):
+        return False
+    resolved = os.path.realpath(os.path.join(base or PROJECT_ROOT, path))
+    return path_token_hits(os.path.basename(resolved))
+
+
 def expand_braces(value):
     """Expand simple shell/ripgrep brace alternatives, with a hard size cap."""
     values = [value]
@@ -295,6 +316,15 @@ def glob_hits(pattern, scope=None, cwd=None):
     pattern = unquote(pattern).strip().strip("'\"").replace("\\", "/")
     if not pattern or pattern.startswith("!"):
         return False
+    original = (pattern, scope, cwd)
+    readings = {original, tuple(map(git_bash_reading, original))}
+    return any(glob_reading_hits(*reading) for reading in readings)
+
+
+def glob_reading_hits(pattern, scope, cwd):
+    """glob_hits for one reading of the pattern, its scope and working directory."""
+    if long_name_hits(pattern, os.path.join(cwd or PROJECT_ROOT, scope or "")):
+        return True
     pattern = normalize_posix_glob(pattern)
     if pattern is None:
         return True
@@ -549,7 +579,7 @@ def expand_shell_tilde(value, current, home=None):
     return value
 
 
-def shell_scopes(tokens, home=None):
+def shell_scopes(tokens, home=None, git_bash=False):
     """Track literal cd targets conservatively across one shell envelope."""
     scopes = [PROJECT_ROOT]
     current = PROJECT_ROOT
@@ -574,6 +604,8 @@ def shell_scopes(tokens, home=None):
         target = expand_shell_tilde(target, current, home)
         if target is None:
             return None
+        if git_bash:
+            target = git_bash_reading(target)
         current = os.path.realpath(
             target if os.path.isabs(target) else os.path.join(current, target))
         scopes.append(current)
@@ -593,10 +625,11 @@ def shell_command_hits(command):
                    for tokens in shell_token_lists(normalized)):
         scopes = []
         for home in tilde_homes():
-            found = shell_scopes(tokens, home)
-            if found is None:
-                raise FailClosed("could not resolve a directory change")
-            scopes.extend(scope for scope in found if scope not in scopes)
+            for git_bash in ((False, True) if os.name == "nt" else (False,)):
+                found = shell_scopes(tokens, home, git_bash)
+                if found is None:
+                    raise FailClosed("could not resolve a directory change")
+                scopes.extend(scope for scope in found if scope not in scopes)
         for token in tokens:
             expansions = expand_braces(token)
             if expansions is None:
@@ -606,7 +639,9 @@ def shell_command_hits(command):
                         and not shell_selector_is_negative(expanded)):
                     return True
                 for form in shell_glob_forms(expanded):
-                    if any(meta in form for meta in GLOB_META):
+                    # On Windows a short-looking name is resolved like a glob.
+                    if any(meta in form for meta in GLOB_META) or (
+                            os.name == "nt" and SHORT_NAME.search(form)):
                         for scope in scopes:
                             for home in tilde_homes():
                                 tilde_form = expand_shell_tilde(form, scope, home)
@@ -670,7 +705,8 @@ def scan(node, tool_name, scope, cwd, key=None, depth=0):
         return patch_hits(node) if tool_name == "apply_patch" else shell_command_hits(node)
     if field_is_glob(tool_name, key or ""):
         return glob_hits(node, scope, cwd)
-    return path_token_hits(node)
+    return path_token_hits(node) or any(
+        long_name_hits(reading, cwd) for reading in {node, git_bash_reading(node)})
 
 
 
