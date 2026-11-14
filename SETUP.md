@@ -791,7 +791,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    release tag:
 
    ```bash
-   git merge v2.3.0
+   git merge v2.4.0
    ```
 
    If your copy has no shared history (made with "Use this template", or copied as files), apply the
@@ -799,7 +799,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    both tags' files in your repo, so `-3` can fall back to a three-way merge per file:
 
    ```bash
-   git diff v2.2.0 v2.3.0 | git apply -3
+   git diff v2.3.0 v2.4.0 | git apply -3
    ```
 
    **On Windows**, then check the hooks' line endings:

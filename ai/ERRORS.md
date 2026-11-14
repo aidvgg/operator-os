@@ -151,3 +151,19 @@ near-miss behind it does not belong in this section.
   check that opens loud on unrelated work gets switched off inside a week. The pointer-region check
   that rides alongside it, `core-restatement`, is not this hazard. It belongs to the 2026-07-11 row,
   because a pointer carrying a figure is a number copied out of its owner file.
+- **A guardrail that holds on one platform only.** The checks here were written and run on macOS and
+  Linux, and a green suite there says nothing about an operator on another operating system. This is
+  not speculative: on 2026-11-14 a run of the template on native Windows found the env guard
+  allowing two key-file shapes it denies on Linux (a `~` scoped glob and an unquoted backslash
+  path), the adapter generator and the doctor unable to give a clean result on a clean checkout, the
+  git hooks checked out with CRLF line endings that a Linux shell, WSL's included, cannot run, and
+  the byte-order mark that a Windows PowerShell pipe puts before hook input making both guards deny
+  every call. No suite ran there, so nothing objected. The deny-every-call half failed closed, which
+  is the right direction, and it still left Codex unusable in the repository on Windows. Controls:
+  `scripts/test-git-guard` passing in full on both platforms; `scripts/test-windows-guards`, which
+  proves the Windows reading of a command, the time-budget worker that stands in for the missing
+  alarm signal and the byte-order mark cases; `scripts/test-agent-adapters`, which pins the
+  index-mode rule; and the `windows` job in `.github/workflows/ci.yml`, which runs those suites, the
+  doctor, the adapter check and a `scripts/read-context` smoke on every pull request. Stated limit:
+  the job covers the operator path only, the developer suites it lists stay Linux-only, macOS has no
+  CI job, and no suite proves that a host actually runs the hooks on Windows.

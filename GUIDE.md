@@ -204,7 +204,9 @@ Backups. Your saved snapshots live on your computer. Two things to turn on, in t
 
 1. A private GitHub copy. Create a free account and an empty private repository called
    `operator-os` on github.com, then say to the agent "connect this folder to my private GitHub
-   repository and push." From then on every snapshot is also online.
+   repository and push." From then on every snapshot is also online. The very first push sends
+   the template's whole history, and the push checker refuses some of its older snapshots. That
+   is expected. Say "use the first-push remedy in SETUP.md section 5" and the agent clears it.
 2. The encrypted backup of the local-only files (payment details, invoices). It uses a tool called
    rclone and a cloud drive you already have. Say "set up the encrypted backup" when you are
    ready; the agent walks you through it, and the clock line stops saying

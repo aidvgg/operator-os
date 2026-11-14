@@ -6,11 +6,153 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-14
+
+Two things in one release. The operator path (both guards, the git hooks, the doctor, the adapter
+generator, `scripts/read-context` and the proposal generator) now works on native Windows under Git
+for Windows, and a new `windows` CI job runs its checks. And `run-coding-session` now plans and
+builds with an interview, a spec and tickets, using seven vendored plan-and-build skills. Existing
+Codex clones must re-arm hook trust because `.codex/hooks.json` changed.
+
+### Migration
+
+What an existing operator must act on when taking this release. The procedure is in `SETUP.md`,
+section 7, Upgrades.
+
+- Windows, hook line endings. After merging the tag the hooks are already stored LF and no step is
+  needed. After the patch path (a copy with no shared history), run `git ls-files --eol .githooks/`
+  and, if any line does not show `w/lf`, run the two commands `SETUP.md` section 7 step 3 gives.
+- Codex: `.codex/hooks.json` changed, so re-arm hook trust in `/hooks` (step 7 of the procedure).
+- `run-coding-session` works differently. Its interview has no question cap, a build commits once
+  per accepted ticket, and one fresh evaluator judges the finished build. The coding row of the task
+  table in `CLAUDE.md` and the skill's summary bullet there both changed; if you edited either,
+  resolve the conflict there.
+- Seven new skills arrive under `skills/`, with their registry rows and generated adapters. Five of
+  them (`grill-me`, `to-spec`, `to-tickets`, `implement`, `setup-matt-pocock-skills`) are marked to
+  run only when you ask for them by name or when `run-coding-session` reaches their step; `grilling`
+  and `tdd` can be started by the model.
+- The net line budget: nothing changes unless you already installed it. If you did, its hooks run
+  the script in this repository, so the end-to-end spec fix below arrives with the merge, and the
+  skill now states that one budget covers the whole build, every ticket together.
+- First publish. Pushing the template's whole history to an empty remote for the first time is
+  refused by the push scan on older commits (`agent-adapter-check-broken`), on every platform.
+  `SETUP.md` section 5, The escape hatch, item 3, has the sanctioned remedy.
+
+### Security
+
+- On Windows the env guard allowed two shapes it denies on Linux, and now denies them. A glob scoped
+  from `~` slipped through because Python's Windows home lookup ignores `HOME` while bash expands
+  `~` from it; on Windows both readings are now scanned. An unquoted backslash path slipped through
+  because the POSIX reading drops every unquoted backslash and a drive-anchored glob was never
+  treated as absolute, so an 8.3 short spelling was never resolved to the protected long name; on
+  Windows a command holding a backslash is now also read with the backslash as a literal separator,
+  and drive-anchored globs are resolved like POSIX absolute ones. Both changes only add hits.
+  `scripts/test-git-guard` is unchanged and passes all 412 assertions on Windows and Linux.
+- Where the platform has no alarm signal (Windows), each guard evaluates in an isolated worker
+  process killed at a 7 second budget, below the hosts' 10 second hook timeout. A timeout, a worker
+  failure or a malformed answer denies, and the worker only evaluates the call; it never runs the
+  user command. Where the alarm signal exists the guards run in process as before, with no time
+  budget.
+- Both guard hooks read their input as strict UTF-8 and drop one leading byte-order mark. Windows
+  PowerShell 5.1, which Codex runs hooks through on Windows, puts that mark before hook input, so
+  both guards had denied every Codex call there. A marked envelope now gets the verdict of the same
+  envelope without the mark; every other malformed input still denies, including invalid UTF-8, a
+  mid-body mark, a UTF-16 body and an empty body. Input with two marks (PowerShell set to UTF-8
+  output) still denies.
+- Not verified: Codex and Grok Build actually running the guard hooks on Windows (whether Codex
+  honours `commandWindows`, and `.grok/hooks/guards.json` keeps its POSIX-only form); the first
+  hosted run of the new `windows` CI job; Python older than 3.13 on Windows. On Windows the env
+  guard reads a command the way a POSIX shell would, plus the literal-backslash reading above. It
+  does not parse PowerShell or cmd syntax, so the floor-not-fence limit in `SETUP.md` section 5
+  applies there with more force.
+
+### Changed
+
+- `run-coding-session` plans and builds. Section 3 is a `grill-me` interview that asks the whole
+  open frontier each round, with no question cap. `to-spec` writes `spec.md` from it, the task
+  contract points at the spec, and `to-tickets` cuts tickets whose every criterion names a row of
+  the contract's acceptance table. Spec and tickets are files in the task folder (`spec.md`,
+  `issues/<NN>-<slug>.md`) unless the operator names an issue tracker. The operator approves the
+  ticket breakdown before any build. The session then orchestrates and writes no code: one fresh
+  builder subagent per ticket, in blocking order, with a commit per accepted ticket (when the target
+  is this operating repository, the session commits, never the builder). One fresh evaluator judges
+  the finished build. A short stage table names who plans, builds and evaluates, and at what effort,
+  without naming any vendor's model. Nothing the skill had is removed: baseline before questions,
+  the frozen contract, protected surfaces, executable gates, fresh-context evaluation, the
+  `SELF-VERIFIED` cap and the checkpoint rules. The line budget stays opt-in; when installed, N
+  covers the whole build.
+- The `run-coding-session` registry trigger, the coding row of the `CLAUDE.md` task table, its skill
+  summary bullet, `skills/README.md` and `SETUP.md` say the same thing as the skill.
+- On Windows, `scripts/sync-agent-adapters` and `scripts/repo-doctor` take "executable" and "100644"
+  from the mode recorded in the git index, because the filesystem has no Unix modes (a path git does
+  not track reads as a plain file). Elsewhere the filesystem mode is still the evidence. Both tools
+  now build repository-relative paths with forward slashes on every platform.
+- The doctor's result cache is off on Windows, because uid and mode bits cannot prove the cache
+  private there; every run scans in full.
+- Both git hooks pick `python3`, fall back to `python`, require 3.9 or newer and block with a plain
+  message when neither qualifies. They run the doctor with `-X utf8`.
+- On Windows the push scan makes its throwaway checkout of each commit with `core.symlinks=false`,
+  passed to that one command only, so a tracked symlink no longer needs a privilege most accounts
+  lack. The live tree's setting, the range, the 50-commit cap and every exit message are unchanged.
+- `.codex/hooks.json`: each hook gains a `commandWindows` form beside its unchanged POSIX `command`.
+  The two report hooks end in `; exit 0` there, because PowerShell 5.1 cannot parse `|| true`.
+- The vendored library grows from 17 to 24 skills. `CLAUDE.md`, `skills/README.md` and `SETUP.md`
+  name the seven new ones, `skills/README.md` and `SETUP.md` carry the count of 24, and `README.md`
+  names the new licence file.
+- `README.md` and `SETUP.md` section 2 state what runs on native Windows (a new note: Git for
+  Windows supplies the shell, the hooks are stored LF, scripts are called as `python
+  scripts/<name>`, and what is not verified there). `SETUP.md` section 7 tells a Windows operator to
+  check the hooks' line endings after taking a release. `CONTRIBUTING.md` points guard changes at
+  the new Windows guard suite.
+
+### Added
+
+- `.gitattributes`, which stores `.githooks/*` with LF line endings, so a checkout with
+  `core.autocrlf=true` still writes the hooks LF. Git Bash tolerates a CRLF hook; a Linux shell,
+  WSL's included, does not.
+- `user_invoked`, one optional boolean on a `skill_adapters` row in `ai/AGENT_ROUTES.json`. True
+  writes `disable-model-invocation: true` into the frontmatter of that skill's generated adapters;
+  absent or false renders the same bytes as before. A non-boolean is a configuration error naming
+  the row, and `--check` reports an adapter that disagrees with its row as stale. Whether a host
+  obeys the flag at run time is the host's behaviour and is not tested here.
+- Seven vendored skills for planning and building code: `grill-me`, `grilling`, `to-spec`,
+  `to-tickets`, `implement`, `tdd` and `setup-matt-pocock-skills`, verbatim from
+  github.com/mattpocock/skills at commit `5863806dd4e15c63174bee4e7515a4256792ecfa`, MIT, with the
+  upstream licence text at `skills/grilling/LICENSE`. All seven have registry rows on both hosts;
+  the five above set `user_invoked`. `skills/VENDORED.md` holds their provenance, the one
+  modification (the added licence file) and seven local corrections that say how this repository
+  reads them.
+- `scripts/test-windows-guards`: worker verdict parity, deny on a stuck, failed or malformed worker,
+  the in-process path where the alarm exists, the byte-order-mark cases through the real hook files,
+  and a check that every Codex hook has a Windows form; on Windows only, the native hook boot, a
+  stuck worker through the real hook, the backslash and short-name spellings, and a parse of each
+  Windows form by Windows PowerShell itself.
+- `scripts/test-agent-adapters`: drives the generator's command line on a throwaway copy of the
+  repository for the `user_invoked` flag (rendered on both hosts, malformed values rejected,
+  disagreement caught, unflagged rows unchanged, flagged rows carrying it) and the Windows mode
+  rule.
+- A `windows` CI job on `windows-latest`: the guard suite, the Windows guard suite, the doctor, the
+  adapter check, the adapter suite and a `scripts/read-context` smoke in both slash spellings. The
+  developer suites that need symlink privilege, `os.getuid` or the Unix-only `termios` module, or
+  that start an extensionless script or shell stub as a program, stay Linux-only, and the workflow
+  names them. The Linux job keeps every step and gains the two new suites.
+
 ### Fixed
 
+- On a Windows checkout with `core.autocrlf=true` an operator could not regenerate the views or get
+  a clean doctor, because both tools read file modes from the filesystem and built backslash paths
+  that matched nothing. The fixes are under Changed.
+- `.githooks/pre-push` called `python3` only, so on a machine with just `python` every pushed commit
+  was blocked.
+- `scripts/read-context` refused a nested path in forward slashes on Windows. Either slash spelling
+  is now accepted, and absolute, drive-anchored, root-relative, parent-escaping and non-canonical
+  paths are still refused.
+- The proposal generator handed Chrome `file://` plus a path, which is not a file address on Windows
+  and breaks on a space or `#` in the path. It now uses `pathToFileURL`, as the invoice generator
+  already did.
 - The net line budget counts end-to-end browser specs as tests, which are reported, not budgeted.
-  Files under an `e2e/` directory and files named `*.e2e.ts` or `*.e2e.tsx` used to count as
-  source, so one new spec could push a coding session over its budget.
+  Files under an `e2e/` directory and files named `*.e2e.ts` or `*.e2e.tsx` used to count as source,
+  so one new spec could push a coding session over its budget.
 
 ## [2.3.0] - 2026-10-21
 
