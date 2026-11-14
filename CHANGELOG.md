@@ -24,8 +24,8 @@ section 7, Upgrades.
   and, if any line does not show `w/lf`, run the two commands `SETUP.md` section 7 step 3 gives.
 - Windows, Python. The git hooks fall back to `python`; the agent guards are started with `python3`
   by the host hook commands and do not fall back. Make sure `python3` is a real Python 3.9 or newer,
-  not the Microsoft Store alias, or the guards do not start. `scripts/repo-doctor` says so with a
-  soft `guard-python3` line when it is not.
+  not the Microsoft Store alias, or the guards do not start. `scripts/repo-doctor` prints a soft
+  `guard-python3` line when it cannot confirm, within 5 seconds, that `python3` is one.
 - Codex: `.codex/hooks.json` changed, so re-arm hook trust in `/hooks` (step 7 of the procedure).
 - `run-coding-session` works differently. Its interview has no question cap, a build commits once
   per accepted ticket, and one fresh evaluator judges the finished build. The coding row of the task
@@ -169,6 +169,12 @@ section 7, Upgrades.
   that matched nothing. The fixes are under Changed.
 - `.githooks/pre-push` called `python3` only, so on a machine with just `python` every pushed commit
   was blocked.
+- `scripts/sync-agent-adapters` decoded staged files with the machine's code page unless Python ran
+  in UTF-8 mode, so on a Windows machine whose code page cannot decode a shipped skill (an ordinary
+  Western install among them) every commit was refused as `agent-adapter-check-broken`. It now
+  reads and writes UTF-8 on every locale; a file that is not UTF-8 is still refused.
+- The net line budget's `check` crashed printing its report on a console that cannot show the
+  delta sign. It now prints a substitute character there, with the same exit codes.
 - `scripts/read-context` refused a nested path in forward slashes on Windows. Either slash spelling
   is now accepted, and absolute, drive-anchored, root-relative, parent-escaping and non-canonical
   paths are still refused.

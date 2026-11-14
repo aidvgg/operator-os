@@ -22,7 +22,8 @@ class LocBudgetTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.repo = Path(self.temporary.name) / "repo"
         self.repo.mkdir()
-        self.env = {**os.environ, "LOC_BUDGET_STATE": str(Path(self.temporary.name) / "state"), "LOC_BUDGET": "300"}
+        self.env = {**os.environ, "LOC_BUDGET_STATE": str(Path(self.temporary.name) / "state"), "LOC_BUDGET": "300",
+                    "PYTHONIOENCODING": "utf-8"}  # the report holds a delta sign; read it the same on every locale
         for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
             self.git(*args)
         self.write("src/old.py", lines(150, "old"))
@@ -44,7 +45,7 @@ class LocBudgetTests(unittest.TestCase):
         return subprocess.run(
             ["python3", str(SCRIPT), *args],
             input=json.dumps(event) if event else None,
-            capture_output=True, text=True, env=self.env, cwd=self.repo, check=False,
+            capture_output=True, text=True, encoding="utf-8", env=self.env, cwd=self.repo, check=False,
         )
 
     def hook(self, name: str, host: str = "claude", **fields) -> dict:
@@ -113,6 +114,15 @@ class LocBudgetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("ΔLOC +0", result.stdout)
         self.assertIn("measured against HEAD", result.stdout)
+
+    def test_check_report_survives_a_console_that_cannot_encode_it(self) -> None:
+        self.env.update(PYTHONIOENCODING="ascii", PYTHONUTF8="0")
+        self.assertEqual(self.run_script("check").returncode, 1)  # the 500-line untracked file
+        (self.repo / "scratch.py").unlink()
+        result = self.run_script("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("LOC +0 net non-blank source lines", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

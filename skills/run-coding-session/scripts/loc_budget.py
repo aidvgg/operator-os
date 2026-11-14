@@ -206,6 +206,9 @@ def live_sessions(root: str):
 
 
 def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):  # a console that cannot show the delta sign prints "?"
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     if argv[:1] == ["hook"]:
         return hook(argv[1] if len(argv) > 1 else "claude")
     repo_arg = argv[argv.index("--repo") + 1] if "--repo" in argv else os.getcwd()

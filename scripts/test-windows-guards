@@ -24,7 +24,9 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
      which Windows PowerShell parses (the parse check runs on Windows only),
   8. the host hooks start the guards with `python3` alone, so on Windows the
      doctor prints one soft line when `python3` is absent, the Microsoft Store
-     alias or older than 3.9, nothing when it is real, and nothing elsewhere.
+     alias or older than 3.9, nothing when it is real, and nothing elsewhere,
+     and its probe of `python3` stays bounded when that program leaves a
+     child running.
 
 Sections 1 to 4 force the worker path by hiding the alarm signal, so they run
 on every platform; section 5 skips cleanly off Windows. No case reads a
@@ -318,6 +320,7 @@ class CodexWindowsCommandTest(unittest.TestCase):
 
 DOCTOR = os.path.join(ROOT, "scripts", "repo-doctor")
 GUARD_PYTHON3 = "guard-python3: the agent guards are started with `python3`"
+CANNOT_CONFIRM = "the doctor could not confirm that `python3` is a real Python 3.9 or newer"
 
 
 def fake_python3(directory, body):
@@ -365,7 +368,29 @@ class DoctorGuardPython3Test(unittest.TestCase):
                     self.assertEqual(code, got_code, output)
                     self.assertEqual(1 if WINDOWS else 0, len(lines), output)
                     if WINDOWS:
-                        self.assertIn("will not start", lines[0])
+                        self.assertIn(CANNOT_CONFIRM, lines[0])
+
+    def test_probe_is_bounded_when_python3_leaves_a_child_running(self):
+        with tempfile.TemporaryDirectory(prefix="python3-shims-") as temp:
+            launch = '"%s" %s' % (sys.executable, "%*" if WINDOWS else '"$@"')
+            real = fake_python3(os.path.join(temp, "real"), launch if WINDOWS else "exec " + launch)
+            # The child outlives the killed `python3` and keeps its output handle open for 40 s.
+            sleeper = '"%s" -c "import time; time.sleep(40)"' % sys.executable
+            linger = fake_python3(os.path.join(temp, "linger"),
+                                  'cd /d "%TEMP%"\n' + sleeper if WINDOWS else sleeper)
+            started = time.monotonic()
+            code, lines, output = self.doctor([real])
+            baseline = time.monotonic() - started
+            self.assertEqual([], lines, output)
+            started = time.monotonic()
+            got_code, lines, output = self.doctor([linger])
+            took = time.monotonic() - started
+            self.assertEqual(code, got_code, output)
+            self.assertEqual(1 if WINDOWS else 0, len(lines), output)
+            if WINDOWS:
+                self.assertIn(CANNOT_CONFIRM, lines[0])
+            # The stated bound is 5 s; the rest is slack for a loaded machine, well short of 40 s.
+            self.assertLess(took, baseline + 5 + 10, output)
 
 
 def short_path(path):

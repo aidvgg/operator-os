@@ -88,10 +88,10 @@ class AdapterGeneratorTest(unittest.TestCase):
         git(self.root, "add", "--", ".")
         git(self.root, "update-index", "--chmod=+x", "--", GENERATOR)
 
-    def run_generator(self, *args):
+    def run_generator(self, *args, env=None):
         result = subprocess.run(
             [sys.executable, str(self.root / GENERATOR), *args, "--root", str(self.root)],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60, env=env,
         )
         return result.returncode, result.stdout + result.stderr
 
@@ -259,6 +259,46 @@ class AdapterGeneratorTest(unittest.TestCase):
         self.assertEqual(1, code, output)
         self.assertIn("orphan generated surface: .agents/skills/orphan-probe/SKILL.md", output)
         self.assertEqual(0, self.run_generator("--check")[0])
+
+    def test_utf8_text_reads_the_same_without_utf8_mode(self):
+        # Their UTF-8 bytes hold 0x81, 0x8d, 0x8f, 0x90, 0x98 and 0x9d: each of cp1250 to cp1255,
+        # cp1257 and cp1258 leaves at least one undefined, so a decode with the ANSI code page
+        # fails where a UTF-8 decode does not. cp1256 defines every byte and cannot be tripped.
+        text = "\u0141 \u010d \u010f \u0110 \u2018quoted\u201d"
+        self.assertTrue({0x81, 0x8D, 0x8F, 0x90, 0x98, 0x9D} <= set(text.encode("utf-8")))
+        env = {**os.environ, "PYTHONUTF8": "0"}
+        self.add_probe()
+        for row in self.probe_rows():
+            row["trigger"] = f"Probe skill, {text}."
+        self.write_manifest()
+        skill = self.root / "skills" / PROBE / "SKILL.md"
+        skill.write_text(skill.read_text(encoding="utf-8") + f"\n{text}\n", encoding="utf-8")
+        code, output = self.run_generator("--write", env=env)
+        self.assertEqual(0, code, output)
+        git(self.root, "add", "--", ".")
+        for args in (("--check",), ("--check", "--staged"), ("--write",)):
+            with self.subTest(args=args):
+                code, output = self.run_generator(*args, env=env)
+                self.assertEqual(0, code, output)
+                self.assertIn("agent-adapters: clean (", output)
+        view = self.root / PROBE_ROWS[0]
+        view.write_bytes(view.read_bytes() + f"{text}\n".encode("utf-8"))
+        git(self.root, "add", "--", PROBE_ROWS[0])
+        for args in (("--check",), ("--check", "--staged")):
+            with self.subTest(args=args, view="stale"):
+                code, output = self.run_generator(*args, env=env)
+                self.assertEqual(1, code, output)
+                self.assertIn(f"generated surface stale: {PROBE_ROWS[0]}", output)
+        self.assertEqual(0, self.run_generator("--write", env=env)[0])
+        git(self.root, "add", "--", PROBE_ROWS[0])
+        # Not UTF-8 at all is still refused, in both readings and on every code page.
+        skill.write_bytes(skill.read_bytes() + b"\xff\xfe\n")
+        git(self.root, "add", "--", f"skills/{PROBE}/SKILL.md")
+        for args in (("--check",), ("--check", "--staged"), ("--write",)):
+            with self.subTest(args=args, skill="not UTF-8"):
+                code, output = self.run_generator(*args, env=env)
+                self.assertEqual(2, code, output)
+                self.assertIn("agent-adapters: BROKEN", output)
 
     def test_a_run_starts_a_bounded_number_of_git_processes(self):
         surfaces = sum(len(entries) for entries in self.manifest["generated_surfaces"].values())

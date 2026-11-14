@@ -2129,22 +2129,33 @@ def main() -> int:
         # Store alias, which exits without running anything, and a hook that exits without
         # JSON fails open on some hosts. Traces to the one-platform hazard in ai/ERRORS.md.
         # Machine state, so full mode only and never in a history scan. One probe, bounded;
-        # a timeout or any error counts as "not a real python3".
+        # a timeout or any error counts as "could not confirm a real python3".
         if os.name == "nt" and not HISTORY_SCAN \
                 and not allowed("guard-python3", SETTINGS_JSON, allows):
             _py3, _py3_ok = shutil.which("python3"), False
             if _py3:
+                # Output goes to a file, not a pipe: a child the probe leaves running would hold
+                # a pipe open and keep the wait going long after the probe itself was killed.
                 try:
-                    _probe = subprocess.run([_py3, "-c", "import sys; print(sys.hexversion)"],
-                                            capture_output=True, text=True, timeout=5)
-                    _py3_ok = _probe.returncode == 0 and int(_probe.stdout.strip()) >= 0x03090000
+                    with tempfile.TemporaryFile() as _out:
+                        _probe = subprocess.Popen([_py3, "-c", "import sys; print(sys.hexversion)"],
+                                                  stdin=subprocess.DEVNULL, stdout=_out,
+                                                  stderr=subprocess.DEVNULL)
+                        try:
+                            _code = _probe.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            _probe.kill()
+                            raise
+                        _out.seek(0)
+                        _py3_ok = _code == 0 and int(_out.read().strip()) >= 0x03090000
                 except (OSError, ValueError, subprocess.SubprocessError):
                     pass
             if not _py3_ok:
-                soft.append("guard-python3: the agent guards are started with `python3`, which "
-                            "is not a real Python 3.9 or newer here (absent, the Microsoft Store "
-                            "alias, or too old), so they will not start. Fix: put a Python 3.9+ "
-                            "`python3` on PATH ahead of the Store alias")
+                soft.append("guard-python3: the agent guards are started with `python3`, and "
+                            "the doctor could not confirm that `python3` is a real Python 3.9 or "
+                            "newer here (absent, the Microsoft Store alias, too old, or no answer "
+                            "within 5 s). Fix: put a Python 3.9+ `python3` on PATH ahead of the "
+                            "Store alias")
 
         # 8b. A SessionStart hook must not swallow its own findings.
         # repo-doctor writes findings to STDOUT and exits 1 on a HARD tree. The harness adds a

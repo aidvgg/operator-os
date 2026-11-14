@@ -77,7 +77,8 @@ says; for everything else use WSL.
   is 3.9 or newer. The agent guards do not fall back: the host hook commands start them with
   `python3` only, so make sure `python3` runs a real Python 3.9 or newer, not the Microsoft Store
   alias. Without one the guards do not start. `scripts/repo-doctor` prints a soft
-  `guard-python3` line when `python3` is not a real Python 3.9 or newer.
+  `guard-python3` line when it cannot confirm, within 5 seconds, that `python3` is a real
+  Python 3.9 or newer.
 - The scripts have no file extension, so Windows cannot start them as programs. Call each one
   through Python: read every `scripts/<name>` command in this file as `python scripts/<name>`,
   for example `python scripts/repo-doctor`.
