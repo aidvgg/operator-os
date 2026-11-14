@@ -84,7 +84,9 @@ except Exception:
     fail_closed("guard library failed to load")
 
 try:
-    data = json.load(sys.stdin)
+    # utf-8-sig with strict errors is strict UTF-8 that also drops ONE leading byte-order
+    # mark, which a Windows PowerShell pipe puts before hook input.
+    data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="strict"))
 except Exception:
     fail_closed("malformed hook input")
 

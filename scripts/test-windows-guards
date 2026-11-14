@@ -10,7 +10,12 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
   4. where the alarm signal exists, evaluation stays in process (no worker),
   5. on Windows only: both hooks boot natively, route through the worker,
      deny a stuck worker through the real hook, and deny the backslash and
-     drive-letter spellings of a protected path.
+     drive-letter spellings of a protected path,
+  6. both real hooks give an envelope behind a UTF-8 byte-order mark (what a
+     Windows PowerShell pipe delivers) the verdict of the same envelope
+     without it, and still deny every other malformed input,
+  7. every Codex hook has a Windows command form free of POSIX-only syntax,
+     which Windows PowerShell parses (the parse check runs on Windows only).
 
 Sections 1 to 4 force the worker path by hiding the alarm signal, so they run
 on every platform; section 5 skips cleanly off Windows. No case reads a
@@ -139,14 +144,108 @@ class WorkerTest(unittest.TestCase):
 
 
 def run_hook(hook_path, payload):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
     result = subprocess.run([sys.executable, hook_path], input=payload,
-                            capture_output=True, text=True, timeout=60)
+                            capture_output=True, timeout=60)
     if result.returncode != 0:
         raise AssertionError("hook exited %d: %s" % (result.returncode, result.stderr))
     if not result.stdout.strip():
         return "allow", ""
-    response = json.loads(result.stdout)["hookSpecificOutput"]
+    response = json.loads(result.stdout.decode("utf-8"))["hookSpecificOutput"]
     return response["permissionDecision"], response["permissionDecisionReason"]
+
+
+BOM = b"\xef\xbb\xbf"
+HOOK_CASES = (
+    ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
+                            "tool_input": {"command": "echo hi"}}, "allow", ""),
+    ("deny-env-access.py", {"tool_name": "Read", "cwd": ROOT,
+                            "tool_input": {"file_path": ".env.local"}},
+     "deny", ".env files hold live API keys"),
+    ("deny-destructive-git.py", {"tool_name": "Bash",
+                                 "tool_input": {"command": "git status"}}, "allow", ""),
+    ("deny-destructive-git.py", {"tool_name": "Bash",
+                                 "tool_input": {"command": "git reset --hard"}},
+     "deny", "destructive-git guard"),
+)
+
+
+class HookInputTest(unittest.TestCase):
+    """A Windows PowerShell pipe puts a UTF-8 byte-order mark before hook input."""
+
+    def test_marked_envelope_gets_the_unmarked_verdict(self):
+        for hook, envelope, verdict, reason in HOOK_CASES + (
+                ("deny-env-access.py", {}, None, None),
+                ("deny-destructive-git.py", {}, None, None)):
+            body = json.dumps(envelope).encode("utf-8")
+            with self.subTest(hook=hook, envelope=envelope):
+                plain = run_hook(os.path.join(HOOKS, hook), body + b"\r\n")
+                marked = run_hook(os.path.join(HOOKS, hook), BOM + body + b"\r\n")
+                self.assertEqual(plain, marked)
+                if verdict is not None:
+                    self.assertEqual(verdict, marked[0])
+                    self.assertIn(reason, marked[1])
+                    self.assertNotIn("malformed hook input", marked[1])
+
+    def test_other_malformed_input_still_denies(self):
+        git_status = b'{"tool_name": "Bash", "tool_input": {"command": "git status"}}'
+        bodies = (
+            b"",
+            BOM,
+            BOM + b"{",
+            BOM + BOM + git_status,
+            b"{" + BOM + git_status[1:],
+            git_status.replace(b"status", b"status\xff"),
+            BOM + git_status.replace(b"status", b"status\xc3"),
+            b"\xff\xfe" + git_status.decode("ascii").encode("utf-16-le"),
+        )
+        for hook in ("deny-env-access.py", "deny-destructive-git.py"):
+            for body in bodies:
+                with self.subTest(hook=hook, body=body):
+                    got, why = run_hook(os.path.join(HOOKS, hook), body)
+                    self.assertEqual("deny", got)
+                    self.assertIn("malformed hook input", why)
+
+
+def codex_hooks():
+    with open(os.path.join(ROOT, ".codex", "hooks.json"), encoding="utf-8") as handle:
+        config = json.load(handle)
+    for event, blocks in config["hooks"].items():
+        for block in blocks:
+            for hook in block["hooks"]:
+                yield event, hook
+
+
+def powershell_parse_errors(command):
+    script = ("$e = $null; [void][System.Management.Automation.Language.Parser]::"
+              "ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$e); $e.Count")
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                             script], input=command, capture_output=True, text=True,
+                            timeout=60)
+    return int(result.stdout.strip())
+
+
+class CodexWindowsCommandTest(unittest.TestCase):
+    def test_every_codex_hook_has_a_windows_form(self):
+        hooks = list(codex_hooks())
+        self.assertEqual(4, len(hooks))
+        for event, hook in hooks:
+            posix, windows = hook["command"], hook.get("commandWindows", "")
+            with self.subTest(event=event, command=posix):
+                self.assertEqual(posix.split("||")[0].replace(" 2>&1", "").rstrip(),
+                                 windows.replace("; exit 0", ""))
+                self.assertNotIn("||", windows)
+                self.assertNotIn("2>&1", windows)
+                self.assertEqual(posix.endswith("|| true"), windows.endswith("; exit 0"))
+
+    @unittest.skipUnless(WINDOWS and shutil.which("powershell.exe"), "Windows PowerShell")
+    def test_windows_powershell_parses_every_windows_form(self):
+        for event, hook in codex_hooks():
+            with self.subTest(event=event, command=hook["commandWindows"]):
+                self.assertEqual(0, powershell_parse_errors(hook["commandWindows"]))
+        self.assertGreater(powershell_parse_errors(
+            'python3 "x" 2>&1 || true'), 0, "the parser check cannot see the defect")
 
 
 def short_path(path):
@@ -160,20 +259,7 @@ def short_path(path):
 @unittest.skipUnless(WINDOWS, "native Windows hook boot and path spellings")
 class NativeWindowsTest(unittest.TestCase):
     def test_hooks_boot_and_route_through_the_worker(self):
-        cases = (
-            ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
-                                    "tool_input": {"command": "echo hi"}}, "allow", ""),
-            ("deny-env-access.py", {"tool_name": "Read", "cwd": ROOT,
-                                    "tool_input": {"file_path": ".env.local"}},
-             "deny", ".env files hold live API keys"),
-            ("deny-destructive-git.py", {"tool_name": "Bash",
-                                         "tool_input": {"command": "git status"}},
-             "allow", ""),
-            ("deny-destructive-git.py", {"tool_name": "Bash",
-                                         "tool_input": {"command": "git reset --hard"}},
-             "deny", "destructive-git guard"),
-        )
-        for hook, envelope, verdict, reason in cases:
+        for hook, envelope, verdict, reason in HOOK_CASES:
             with self.subTest(hook=hook, envelope=envelope):
                 got, why = run_hook(os.path.join(HOOKS, hook), json.dumps(envelope))
                 self.assertEqual(verdict, got)
