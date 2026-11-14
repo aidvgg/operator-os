@@ -65,7 +65,26 @@ JavaScript run by node; `npm install` is only for the legacy `.docx` path). Goog
 `CHROME_BIN` override for PDFs, poppler for `scripts/pdf-check`. macOS is the reference platform
 and the only one this path has been run on end to end. On Linux, every step below that names
 launchd, the Keychain, `osascript` or `qlmanage` needs a substitute, and each such step says so
-where it appears. Native Windows is untested; use WSL.
+where it appears. On native Windows only the operator path is supported, as the next paragraph
+says; for everything else use WSL.
+
+**Native Windows.** The git hooks, both guards, `scripts/repo-doctor`,
+`scripts/sync-agent-adapters` and `scripts/read-context` run natively, and the CI workflow's
+`windows` job checks them on every pull request. Four things to know:
+
+- Install Git for Windows. Its bundled shell, Git Bash, is the shell git runs the hooks in, and
+  the one to type this file's commands into. The hooks take `python3` or `python`, whichever is
+  3.9 or newer.
+- The scripts have no file extension, so Windows cannot start them as programs. Call each one
+  through Python: read every `scripts/<name>` command in this file as `python scripts/<name>`,
+  for example `python scripts/repo-doctor`.
+- The hooks are stored with LF line endings through `.gitattributes`, so a checkout with
+  `core.autocrlf=true`, Git for Windows' default, still writes them LF. Leave that setting alone.
+  An older release had no such rule; section 7, Upgrades, says what to check after taking this
+  one.
+- Not verified on Windows: Codex and Grok Build actually running the guard hooks there, and the
+  developer suites the CI workflow lists as Linux-only. The rest of sections 3 to 6 (launchd, the
+  Keychain, the PDF and media tools) is untested natively.
 
 From the repo root.
 
@@ -621,6 +640,20 @@ Two more things about it that are easy to get wrong:
 2. `git commit --no-verify` skips the staged check for one commit only. The push-time range scan is
    what catches it. `git push --no-verify` excuses nothing and skips everything, so it is strictly
    the worse tool.
+3. The first push of a clone to a new, empty remote (your private copy) transfers the template's
+   whole history, so every commit in it is scanned. The older ones carry registries the current
+   generator no longer accepts, and they block as `agent-adapter-check-broken` on every platform.
+   The remedy is item 1's, without a commit: add one dated line to `.repo-doctor-allow` in the
+   working tree, push, then delete the line.
+
+   ```
+   agent-adapter-check-broken scripts/sync-agent-adapters reason=first push of the template history expires=YYYY-MM-DD
+   ```
+
+   Put a date a few days out. Every commit is still scanned; the line excuses that one check id
+   for this push, and your own commits already passed it at commit time. The hook also refuses a
+   range of more than 50 commits rather than scan part of it, so if yours is longer, push an
+   older commit first (`git push <remote> <sha>:refs/heads/main`), then the rest.
 
 ---
 
@@ -765,6 +798,22 @@ separates identity from machinery is the intended fix; it is not shipped.
    git diff v2.2.0 v2.3.0 | git apply -3
    ```
 
+   **On Windows**, then check the hooks' line endings:
+
+   ```bash
+   git ls-files --eol .githooks/
+   ```
+
+   Every line must show `w/lf`. A merge writes the hooks LF when the release changes them, as
+   2.4.0 changes both; the patch path leaves the copies you already had, CRLF ones from a release
+   before 2.4.0. Git Bash still runs a CRLF hook, but a Linux shell, WSL's included, cannot, so
+   write them again from the index yourself (your agent's guard denies the second command):
+
+   ```bash
+   rm .githooks/pre-commit .githooks/pre-push
+   git checkout-index -u -- .githooks/pre-commit .githooks/pre-push
+   ```
+
 4. **Resolve conflicts by file class**, using the section 3 list of identity files:
    - **Machinery** (`scripts/`, `.claude/hooks/`, `.codex/`, `.grok/`, `skills/`, `.githooks/`,
      `.github/`) takes the release side, unless you customised that file on purpose. Then re-apply
@@ -775,7 +824,8 @@ separates identity from machinery is the intended fix; it is not shipped.
 5. **Re-run the rebrand sweep.** Run the `skills/onboard` prose sweep (its step D9) again over the
    merged tree, because a release can add a new place where your name is functional, not prose.
    Check section 3d-bis and the release's Migration block for those places.
-6. **Verify.** Run these from the repo root, and fix anything they print before you commit:
+6. **Verify.** Run these from the repo root, and fix anything they print before you commit (on
+   Windows, as `python scripts/<name>`):
 
    ```bash
    scripts/repo-doctor
@@ -801,15 +851,15 @@ Paste this into Claude Code or Codex from the repo root, with the version filled
 ```text
 Upgrade this Operator OS repo to template release vX.Y.Z. Work only in this repo, from its root, and never open any key file (the dot-env files).
 
-Rules first: my identity and state are mine, the template's machinery is theirs. Identity and state means CLAUDE.md's Who and How sections, everything under knowledge/, ai/ and outputs/, and every operator constant SETUP.md section 3 names (my name, business name, the OPERATOR constant in scripts/artifact-receipt-check, the plist labels, the money and backup constants). Machinery means scripts/, .claude/hooks/, .codex/, .grok/, skills/, .githooks/, .github/, the generators and the generated views. Do not push, do not delete knowledge, and stop and ask me before any step that would lose a line I wrote.
+Rules first: my identity and state are mine, the template's machinery is theirs. Identity and state means CLAUDE.md's Who and How sections, everything under knowledge/, ai/ and outputs/, and every operator constant SETUP.md section 3 names (my name, business name, the OPERATOR constant in scripts/artifact-receipt-check, the plist labels, the money and backup constants). Machinery means scripts/, .claude/hooks/, .codex/, .grok/, skills/, .githooks/, .github/, the generators and the generated views. Do not push, do not delete knowledge, and stop and ask me before any step that would lose a line I wrote. On Windows, start every script through Python (python scripts/<name>, or python3 where that exists).
 
 Steps:
 1. Preflight. Confirm the tree is clean (git status). Create a safety branch from the current commit named pre-upgrade-vX.Y.Z. Run scripts/repo-doctor and scripts/test-git-guard and record their last lines as the baseline.
 2. Fetch the release. Add the remote if missing: git remote add template https://github.com/aidvgg/operator-os.git. Then git fetch template --tags. Confirm the tag vX.Y.Z exists and read the Migration block for that version in the template's CHANGELOG.md (git show vX.Y.Z:CHANGELOG.md).
-3. Merge. If this repo shares history with the template (git merge-base HEAD vX.Y.Z succeeds), run git merge vX.Y.Z. If it does not, apply the delta as a patch instead: git diff <previous tag I am on> vX.Y.Z | git apply -3.
+3. Merge. If this repo shares history with the template (git merge-base HEAD vX.Y.Z succeeds), run git merge vX.Y.Z. If it does not, apply the delta as a patch instead: git diff <previous tag I am on> vX.Y.Z | git apply -3. On Windows, then run git ls-files --eol .githooks/; if any line does not show w/lf, tell me to run the two commands in SETUP.md section 7 step 3 myself, and wait until I have.
 4. Resolve conflicts by file class. Machinery files take the release side unless I customised them on purpose; list any machinery file I changed before you overwrite it and ask. Identity and state files keep my side. For a file that holds both (CLAUDE.md, scripts/money, scripts/repo-doctor, the generators), keep my constants and take the release's logic, hunk by hunk. Never resolve by taking a whole side blindly.
 5. Re-run the rebrand. Follow skills/onboard/SKILL.md's rebrand sweep so any new place where the operator's name is functional gets my values. Grep the tree for the template's example name and business name afterwards; both must be gone from files I own.
-6. Regenerate and verify. Run python3 scripts/sync-agent-adapters --write, then python3 scripts/repo-doctor, python3 scripts/test-git-guard, and every scripts/test-* suite the release's CI workflow lists. Everything must be at or better than the baseline from step 1. Fix causes, never add allow entries.
+6. Regenerate and verify. Run python3 scripts/sync-agent-adapters --write, then python3 scripts/repo-doctor, python3 scripts/test-git-guard, and every scripts/test-* suite the release's CI workflow lists (on Windows, the ones its windows job runs). Everything must be at or better than the baseline from step 1. Fix causes, never add allow entries.
 7. Re-arm hosts. If .codex/hooks.json changed, tell me to run codex at the repo root and accept the hook prompt. If .grok/ changed or is new, tell me to run grok --trust. If .claude/settings.json changed, say so.
 8. Apply the Migration block. Do each item it lists that applies to my data (for example a data-shape change in invoice or proposal JSON, or a new opt-in installer). Where an item needs a value only I have, such as a new key name, tell me exactly what to add and where, and do not add it yourself.
 9. Commit. One commit on my branch, message "Upgrade Operator OS to vX.Y.Z", listing conflicts you resolved and migration items you applied. Do not push; tell me the safety branch name so I can compare or revert.

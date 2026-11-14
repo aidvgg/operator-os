@@ -163,7 +163,8 @@ these for you and tells you what is missing.
 end. On Linux the launchd plists become cron lines (each scheduled script's docstring carries one), the
 backup passphrase comes from a file named by `OPERATOR_OS_BACKUP_PASSPHRASE_FILE` instead of the
 Keychain, and the `osascript` and `qlmanage` steps skip themselves with a one-line note; `SETUP.md`
-notes each. Native Windows is untested; use WSL.
+notes each. On native Windows the operator path (hooks, guards, doctor, adapter generator) runs
+under Git for Windows, as `SETUP.md` section 2 says; for the rest, use WSL.
 
 ## Running cost
 
