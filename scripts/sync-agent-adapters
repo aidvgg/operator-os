@@ -67,6 +67,8 @@ SKILL_ADAPTER_TIERS = {"first-party", "vendored"}
 # when that is unknown, and shortens or omits descriptions past it. A per-trigger cap keeps the
 # repo's own skills from silently falling out of that list as the set grows.
 SKILL_TRIGGER_MAX_CHARS = 240
+# A skill_adapters row with "user_invoked": true marks a skill only the operator may start.
+USER_INVOKED_LINE = "disable-model-invocation: true"
 REQUIRED_SURFACE_FLOOR = {
     "agent_entrypoints": {
         "AGENTS.md",
@@ -559,7 +561,7 @@ def load_manifest(root, staged=False):
             if group == "claude_commands" and PurePosixPath(rel).stem != entry["mode"]:
                 raise ConfigError(f"Claude command path must match its mode: {rel} -> {entry['mode']}")
             if group == "skill_adapters":
-                unexpected = sorted(set(entry) - {"path", "skill", "canonical_skill", "tier", "trigger"})
+                unexpected = sorted(set(entry) - {"path", "skill", "canonical_skill", "tier", "trigger", "user_invoked"})
                 if unexpected:
                     raise ConfigError(
                         f"skill adapter {rel} contains unsupported fields: " + ", ".join(unexpected)
@@ -577,6 +579,9 @@ def load_manifest(root, staged=False):
                     raise ConfigError(
                         f"skill adapter {rel} tier must be one of " + ", ".join(sorted(SKILL_ADAPTER_TIERS))
                     )
+                if not isinstance(entry.get("user_invoked", False), bool):
+                    raise ConfigError(f"skill adapter {rel} user_invoked must be true or false, "
+                                      f"not {entry['user_invoked']!r}")
                 trigger = entry.get("trigger")
                 if not isinstance(trigger, str) or trigger != trigger.strip() or not trigger:
                     raise ConfigError(f"skill adapter {rel} needs a non-empty trimmed trigger")
@@ -899,6 +904,7 @@ def render_skill_adapter(entry):
         # Same reasoning as render_skill_entrypoint: json.dumps is a valid YAML double-quoted
         # scalar, so a trigger stays parseable frontmatter whatever punctuation it carries.
         f"description: {json.dumps(entry['trigger'])}",
+        *([USER_INVOKED_LINE] if entry.get("user_invoked") else []),
         "---",
         "",
         HEADER,
@@ -1054,6 +1060,9 @@ def selfcheck(manifest, outputs):
                 failures.append(f"{rel} lacks its own skill name in frontmatter")
             if json.dumps(entry["trigger"]) not in body:
                 failures.append(f"{rel} lacks its registry trigger")
+            flagged = USER_INVOKED_LINE in body.split("\n---\n", 1)[0].splitlines()
+            if flagged != entry.get("user_invoked", False):
+                failures.append(f"{rel} frontmatter disagrees with its row's user_invoked")
             if entry["canonical_skill"] not in body:
                 failures.append(f"{rel} lacks its canonical skill pointer")
             if contract not in body:
