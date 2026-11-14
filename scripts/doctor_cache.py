@@ -33,6 +33,9 @@ def _key_file(name):
 
 
 def cache_path(root, env):
+    # Windows ACLs are not uid and mode bits, so cache privacy cannot be proved there: no cache.
+    if os.name == "nt":
+        return None
     home = Path(env.get("HOME") or Path.home()).resolve()
     path = home / ".cache" / "operator-os-repo-doctor" / hashlib.sha256(
         os.fsencode(str(root.resolve()))).hexdigest() / "result.json"
@@ -50,6 +53,8 @@ def _git(root, env, *args, absent_ok=False):
 
 def fingerprint(root, env, now):
     """Hash metadata, including ctime for same-size edits whose mtime was restored."""
+    if os.name == "nt":
+        return None
     try:
         root = Path(root).resolve(strict=True)
         tracked = _git(root, env, "ls-files", "--stage", "-z")

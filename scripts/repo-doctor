@@ -10,7 +10,7 @@ Usage:
 
 A successful no-argument run is memoized in ~/.cache/operator-os-repo-doctor/ behind a
 fingerprint of the tree, git state, environment, interpreter and host config
-(scripts/doctor_cache.py). Any argument, any fingerprint doubt, or any change bypasses it.
+(scripts/doctor_cache.py), never on Windows. Any argument, any fingerprint doubt, or any change bypasses it.
 
 Exit 1 on any HARD violation, 0 otherwise. Exit 2 = the scan itself broke (a git call
 failed); nothing was verified, so 2 must never be read as "clean". Never rewrites anything.
@@ -713,6 +713,16 @@ def _safe_adapter_fixture_path(value):
     return value
 
 
+def _worktree_mode(root, path):
+    """Mode bits of a worktree file. Windows cannot represent Unix modes, so there the git
+    index entry is the evidence and a path git does not track reads as a plain file."""
+    if os.name != "nt":
+        return (root / path).stat().st_mode & 0o777
+    rows = subprocess.run(["git", "ls-files", "--stage", "--", path], capture_output=True,
+                          text=True, cwd=root).stdout.split()
+    return 0o755 if rows[:1] == ["100755"] else 0o644
+
+
 def _adapter_subject_mode(path):
     if STAGED:
         result = subprocess.run(
@@ -733,7 +743,7 @@ def _adapter_subject_mode(path):
     candidate = ROOT / path
     if candidate.is_symlink() or not candidate.is_file():
         raise ValueError(f"adapter fixture path is missing or non-regular: {path}")
-    return candidate.stat().st_mode & 0o777
+    return _worktree_mode(ROOT, path)
 
 
 def verify_agent_generator_behavior():
@@ -988,7 +998,7 @@ def main() -> int:
     if _agent_installed:
         _broken_allow = ("file-scoped allow entry: agent-adapter-check-broken "
                          + AGENT_SYNC_PATH)
-        if not AGENT_SYNC.is_file() or AGENT_SYNC.is_symlink() or not (AGENT_SYNC.stat().st_mode & 0o111):
+        if not AGENT_SYNC.is_file() or AGENT_SYNC.is_symlink() or not (_worktree_mode(LIVE_ROOT, AGENT_SYNC_PATH) & 0o111):
             if not allowed("agent-adapter-check-broken", AGENT_SYNC_PATH, allows):
                 hard.append("agent-adapter-check-broken: scripts/sync-agent-adapters is missing "
                             "or is not a regular executable file, so generated model surfaces "
@@ -1348,7 +1358,7 @@ def main() -> int:
                 twin = raw_map.get((p.name, p.stat().st_size))
                 if twin and hashlib.md5(p.read_bytes()).hexdigest() == hashlib.md5(twin.read_bytes()).hexdigest() \
                         and not allowed("outputs-raw-dup", f, allows):
-                    hard.append(f"outputs-raw-dup: {f} is byte-identical to {twin.relative_to(LIVE_ROOT)} - keep one")
+                    hard.append(f"outputs-raw-dup: {f} is byte-identical to {twin.relative_to(LIVE_ROOT).as_posix()} - keep one")
 
     # 9. tombstones: retired values must not reappear un-bannered.
     # HARD in curated scopes; soft in outputs/*.md and delivered office payloads, in BOTH
@@ -1564,7 +1574,7 @@ def main() -> int:
             if not d.is_dir():
                 continue
             for p in sorted(d.rglob("*.md")):
-                rel = str(p.relative_to(ROOT))
+                rel = p.relative_to(ROOT).as_posix()
                 if allowed("emdash-paste", rel, allows):
                     continue
                 vdash += emdash_hits(rel, p.read_text(errors="ignore"))
@@ -1596,7 +1606,7 @@ def main() -> int:
     _TRACE_KEYS = {"line", "origin", "evidence"}
     for _sc in sorted((ROOT / "outputs/proposals").glob("*-data.json")) \
             if (ROOT / "outputs/proposals").is_dir() else []:
-        _rel = str(_sc.relative_to(ROOT))
+        _rel = _sc.relative_to(ROOT).as_posix()
         if allowed("sidecar-trace", _rel, allows):
             continue
         try:
@@ -1648,12 +1658,12 @@ def main() -> int:
     if not STAGED:
         # 5. sandbox paths in skills
         for p in (ROOT / "skills").rglob("SKILL.md"):
-            rel = str(p.relative_to(ROOT))
+            rel = p.relative_to(ROOT).as_posix()
             if SANDBOX.search(p.read_text(errors="ignore")) and not allowed("sandbox-paths", rel, allows):
                 soft.append(f"sandbox-paths: {rel} still teaches sandbox-only paths (/mnt/…, /home/claude)")
         # 6. live state in outputs READMEs (any depth)
         for p in (ROOT / "outputs").rglob("README.md"):
-            rel = str(p.relative_to(ROOT))
+            rel = p.relative_to(ROOT).as_posix()
             if LIVE_STATE.search(p.read_text(errors="ignore")) and not allowed("readme-live-state", rel, allows):
                 soft.append(f"readme-live-state: {rel} carries dated status lines, live truth belongs in knowledge/")
         # 6b. invoice flow hard-depends on the local-only wire file existing. Expected on a
@@ -1676,7 +1686,7 @@ def main() -> int:
         stale_re = re.compile(r"(?im)^\**\s*stale after:?\**\s*(\d{4}-\d{2}-\d{2})")
         for base in ("knowledge", "outputs"):
             for p in (ROOT / base).rglob("*.md"):
-                rel = str(p.relative_to(ROOT))
+                rel = p.relative_to(ROOT).as_posix()
                 m = stale_re.search(p.read_text(errors="ignore"))
                 if not m or allowed("stale-page", rel, allows):
                     continue
@@ -1714,13 +1724,13 @@ def main() -> int:
         scan_roots = []
         for sub in ("knowledge", "ai", "skills", "templates", ".agents", ".claude", ".github"):
             scan_roots += [q for q in sorted((ROOT / sub).rglob("*.md"))
-                           if not str(q.relative_to(ROOT)).startswith(".claude/worktrees/")]
+                           if not q.relative_to(ROOT).as_posix().startswith(".claude/worktrees/")]
         scan_roots.extend(ROOT / name for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"))
         dead, seen = [], set()
         for p in scan_roots:
             if not p.is_file():
                 continue
-            src = str(p.relative_to(ROOT))
+            src = p.relative_to(ROOT).as_posix()
             for m in ref_re.finditer(p.read_text(errors="ignore")):
                 # A backticked span can be a COMMAND INVOCATION rather than a path.
                 # `scripts/backup-sensitive --verify --ask-pass` is how this repo cites a
@@ -1804,7 +1814,7 @@ def main() -> int:
             r"(?i)\b(?:not|never|yet|un(?:met|paid|resolved)|missed|late|slipped|overdue)\b")
         blind = []
         for p in (ROOT / "knowledge").rglob("*.md"):
-            rel = str(p.relative_to(ROOT))
+            rel = p.relative_to(ROOT).as_posix()
             if "logbook/days/" in rel or p.name.startswith("extracted-") \
                     or allowed("horizon-blind", rel, allows):
                 continue

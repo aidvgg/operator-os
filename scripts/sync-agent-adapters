@@ -13,6 +13,7 @@ prevents those rules from being copied into provider files that can drift indepe
 import argparse
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -284,6 +285,18 @@ def git_index_text(root, rel):
     raise ConfigError(f"git show failed for staged path {rel}: {result.stderr.strip()[:200]}")
 
 
+def worktree_mode(root, rel):
+    """Permission bits as 0NNN. Windows cannot represent Unix modes, so the git index entry is
+    the evidence there; a path this repository's git does not track reads as a plain file."""
+    if os.name != "nt":
+        return f"{(root / rel).stat().st_mode & 0o777:04o}"
+    top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    own = top.returncode == 0 and Path(top.stdout.strip()).resolve() == root.resolve()
+    mode = git_index_mode(root, rel) if own else None
+    return {None: "0644", "100644": "0644", "100755": "0755"}.get(mode, mode)
+
+
 def generated_surface_mode(root, rel, staged=False):
     if staged:
         return git_index_mode(root, rel)
@@ -291,7 +304,7 @@ def generated_surface_mode(root, rel, staged=False):
     path = root / rel
     if not path.is_file():
         return None
-    return f"{path.stat().st_mode & 0o777:04o}"
+    return worktree_mode(root, rel)
 
 
 def read_text(root, rel, staged=False):
@@ -1083,7 +1096,7 @@ def generated_orphans(root, expected, staged=False):
         candidates = [path] if path.is_file() else path.rglob("*") if path.is_dir() else []
         for candidate in candidates:
             if candidate.is_symlink():
-                raise ConfigError(f"adapter scan path traverses a symlink: {candidate.relative_to(root)}")
+                raise ConfigError(f"adapter scan path traverses a symlink: {candidate.relative_to(root).as_posix()}")
             if not candidate.is_file():
                 continue
             try:
@@ -1091,9 +1104,9 @@ def generated_orphans(root, expected, staged=False):
             except UnicodeDecodeError:
                 continue
             except OSError as exc:
-                raise ConfigError(f"could not inspect generated candidate {candidate.relative_to(root)}: {exc}")
+                raise ConfigError(f"could not inspect generated candidate {candidate.relative_to(root).as_posix()}: {exc}")
             if HEADER in body:
-                found.add(str(candidate.relative_to(root)))
+                found.add(candidate.relative_to(root).as_posix())
     return sorted(found - set(expected))
 
 
@@ -1219,7 +1232,7 @@ def canonical_skill_dirs(root, staged=False):
         if not base.is_dir():
             return set()
         names = [
-            str(path.relative_to(root))
+            path.relative_to(root).as_posix()
             for path in base.glob("*/SKILL.md")
             if path.is_file() and not path.is_symlink()
         ]
@@ -1320,7 +1333,7 @@ def check_required(root, manifest, staged=False):
         if staged:
             if git_index_mode(root, GENERATOR_PATH) != "100755":
                 failures.append("staged generator must retain executable mode 100755")
-        elif not ((root / GENERATOR_PATH).stat().st_mode & 0o111):
+        elif not (int(worktree_mode(root, GENERATOR_PATH), 8) & 0o111):
             failures.append("generator must remain executable: scripts/sync-agent-adapters")
     if staged and generator_body is not None:
         running_generator = Path(__file__).resolve().read_text(encoding="utf-8")
