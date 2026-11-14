@@ -736,9 +736,11 @@ routes durable facts and real commitments into their existing owner files. No tr
 a frozen task contract, executable gates, fresh-context evaluation. Its line budget is opt-in (see
 the optional table in section 2).
 
-**The vendored craft library** - 17 third-party reference skills for copy, page types, CRO, SEO and
-design-engineering. Reference tier: your doctrine, voice and pricing rules override anything they
-model. Provenance and licences in `skills/VENDORED.md`.
+**The vendored craft library** - 24 third-party reference skills for copy, page types, CRO, SEO,
+design-engineering, and planning and building code (`grill-me`, `grilling`, `to-spec`,
+`to-tickets`, `implement`, `tdd`, `setup-matt-pocock-skills`; all but `grilling` and `tdd` start
+only when you ask for them). Reference tier: your doctrine, voice and pricing rules override
+anything they model. Provenance, licences and local corrections in `skills/VENDORED.md`.
 
 ---
 

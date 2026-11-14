@@ -1,8 +1,9 @@
 # Vendored craft skills
 
-Third-party reference skills for copy, page types, CRO, SEO, design and build. This file is the
-provenance and licence record for every one of them; the standard it follows is
-`skills/FONT-LICENSES/NOTICE-fonts.md` (what ships, upstream, licence, copyright, modifications).
+Third-party reference skills for copy, page types, CRO, SEO, design and build, plus a set for
+planning and building code. This file is the provenance and licence record for every one of them;
+the standard it follows is `skills/FONT-LICENSES/NOTICE-fonts.md` (what ships, upstream, licence,
+copyright, modifications).
 
 **Primary source:** https://github.com/boraoztunc/skills at ref `11dd317` (upstream state
 2026-07-28), ingested 2026-08-04. That repository is an aggregate: it collects skills from several
@@ -18,8 +19,21 @@ a skill whose only evidence is that README word.
 MIT (unconfirmed)" below are being confirmed. Any upstream author may ask for attribution to be
 corrected or for a file to be removed by opening an issue on this repository, and it will be done.
 
-To pull a skipped skill later: clone the aggregate into a scratch directory, copy the folder in,
-add a row to the table below and add the name to the CLAUDE.md vendored-library line.
+**Plan-and-build source:** https://github.com/mattpocock/skills at commit
+`5863806dd4e15c63174bee4e7515a4256792ecfa` (upstream commit dated 2026-11-12), ingested 2026-11-14.
+`grill-me` and `grilling` come from its `skills/productivity/`; `to-spec`, `to-tickets`,
+`implement`, `tdd` and `setup-matt-pocock-skills` come from its `skills/engineering/`. Unlike the
+aggregate, this repository ships a root `LICENSE` at that commit: MIT, copyright 2026 Matt Pocock.
+That file is reproduced byte for byte at `skills/grilling/LICENSE` and covers all seven skills. At
+ingest every file in the seven folders was compared byte for byte against the pinned commit and
+matched it; the one addition is listed under "Plan-and-build skills: modifications" below. The files
+are kept verbatim; how this repository reads them is recorded under "Plan-and-build skills: local
+corrections".
+
+To pull a skipped skill later: clone its source repository into a scratch directory at the ref
+recorded here, copy the folder in, add a row to the table below, add its `skill_adapters` rows to
+`ai/AGENT_ROUTES.json`, run `scripts/sync-agent-adapters --write`, and add the name to the
+CLAUDE.md vendored-library line.
 
 ## Standing rules
 
@@ -37,7 +51,7 @@ add a row to the table below and add the name to the CLAUDE.md vendored-library 
 - The vendored copy/SEO/CRO skills read `.claude/product-marketing-context.md` before asking
   questions. That file is a router to the owner files, never a data file.
 
-## Provenance and licence, one row per vendored item (17 skills plus one binary)
+## Provenance and licence, one row per vendored item (24 skills plus one binary)
 
 Columns: upstream repository and path as evidenced; the ingest ref; the licence as evidenced (a
 licence file in this tree, a frontmatter claim, an upstream repository's own licence, or only the
@@ -63,6 +77,13 @@ aggregate README word); whether an attribution or licence file for it is present
 | `tailwind-v4` | boraoztunc/skills `tailwind-v4/` (written for the aggregate to replace a v3-only upstream skill) | `11dd317` | aggregate README: MIT (unconfirmed) | missing |
 | `app-store-screenshots` | boraoztunc/skills `app-store-screenshots/` (aggregate; earlier origin not recorded at ingest) | `11dd317` | aggregate README: MIT (unconfirmed) | missing |
 | `app-store-screenshots/mockup.png` (binary, 95,347 bytes) | shipped inside the aggregate's `app-store-screenshots/` folder; the SKILL.md calls it "a pre-measured iPhone mockup"; author of the image not recorded anywhere upstream that was read | `11dd317` | unknown; covered only by the aggregate README word if at all | missing |
+| `grill-me` | github.com/mattpocock/skills `skills/productivity/grill-me/` (Matt Pocock) | `5863806` | MIT, licence text in tree (upstream root `LICENSE`) | present: `skills/grilling/LICENSE` |
+| `grilling` | github.com/mattpocock/skills `skills/productivity/grilling/` (Matt Pocock) | `5863806` | MIT, licence text in tree (upstream root `LICENSE`) | present: `skills/grilling/LICENSE` |
+| `to-spec` | github.com/mattpocock/skills `skills/engineering/to-spec/` (Matt Pocock) | `5863806` | MIT, licence text in tree (upstream root `LICENSE`) | present: `skills/grilling/LICENSE` |
+| `to-tickets` | github.com/mattpocock/skills `skills/engineering/to-tickets/` (Matt Pocock) | `5863806` | MIT, licence text in tree (upstream root `LICENSE`) | present: `skills/grilling/LICENSE` |
+| `implement` | github.com/mattpocock/skills `skills/engineering/implement/` (Matt Pocock) | `5863806` | MIT, licence text in tree (upstream root `LICENSE`) | present: `skills/grilling/LICENSE` |
+| `tdd` | github.com/mattpocock/skills `skills/engineering/tdd/` (Matt Pocock) | `5863806` | MIT, licence text in tree (upstream root `LICENSE`) | present: `skills/grilling/LICENSE` |
+| `setup-matt-pocock-skills` | github.com/mattpocock/skills `skills/engineering/setup-matt-pocock-skills/` (Matt Pocock) | `5863806` | MIT, licence text in tree (upstream root `LICENSE`) | present: `skills/grilling/LICENSE` |
 
 Ten skills carry the "aggregate README: MIT (unconfirmed)" mark: `copywriting`, `copy-editing`,
 `page-cro`, `seo-audit`, `schema-markup`, `analytics-tracking`, `visual-style-presets`,
@@ -109,6 +130,68 @@ those rows as open until the upstream licence is confirmed, and drop the folders
 - `app-store-screenshots` - programmatic App Store screenshot pages in Next.js, with the bundled
   `mockup.png` phone frame. Trigger: a client mobile app going out to the stores.
 
+**Plan and build** (a substantial coding task, from interview to commit). Five are user-invoked:
+their upstream frontmatter carries `disable-model-invocation: true` and their registry rows set
+`user_invoked`, so the model does not start them on its own.
+- `grill-me` - user-invoked entry point to the interview; it only calls `grilling`.
+- `grilling` - a relentless interview in rounds that maps a plan as a decision tree, with a
+  recommended answer per question. The agent looks facts up instead of asking for them. Unlike
+  `decision-gauntlet` (one adversarial question per turn, a verdict at the end), it ends at shared
+  understanding and acts on nothing until the operator confirms it.
+- `to-spec` - user-invoked. A spec synthesised from the conversation so far, with no new
+  interview: problem, solution, user stories, implementation and testing decisions.
+- `to-tickets` - user-invoked. Tracer-bullet tickets, each a vertical slice that names the tickets
+  blocking it, approved by the operator before they are written out.
+- `implement` - user-invoked. Builds one spec or ticket: test first at agreed seams, checks, a
+  review, a commit.
+- `tdd` - the red-then-green reference `implement` calls: what a good test is, seams,
+  anti-patterns, the rules of the loop.
+- `setup-matt-pocock-skills` - user-invoked. One-time setup of a target repository's issue tracker,
+  triage labels and domain-doc layout; needed only when the operator wants an issue tracker there.
+
+## Plan-and-build skills: modifications
+
+Every file under `skills/grill-me/`, `skills/grilling/`, `skills/to-spec/`, `skills/to-tickets/`,
+`skills/implement/`, `skills/tdd/` and `skills/setup-matt-pocock-skills/` equals the pinned upstream
+commit byte for byte (compared on 2026-11-14 against a clone of that commit, line endings LF on both
+sides), with one exception:
+
+- `skills/grilling/LICENSE` - added. Upstream's `skills/productivity/grilling/` has no licence
+  file; this is a byte-identical copy of the upstream repository's root `LICENSE` at the same
+  commit, placed in tree because the MIT licence requires the notice to travel with the files.
+
+The `agents/openai.yaml` file in each folder is upstream's own interface metadata and is unmodified.
+
+## Plan-and-build skills: local corrections
+
+The vendored files stay verbatim. These notes say how this repository reads them; where a note and
+a vendored file disagree, the note wins here.
+
+1. **Question dialog.** `grilling` (and `grill-me`, which only calls it) formats each interview
+   round as numbered questions in chat. Where the host has a question dialog, each round goes
+   through that dialog instead, with pickable answers and the recommended answer first. A host
+   without one keeps the skill's chat format.
+2. **User-invoked skills in a subagent.** A subagent cannot call a user-invoked skill. When a step
+   hands `grill-me`, `to-spec`, `to-tickets`, `implement` or `setup-matt-pocock-skills` to a
+   subagent, its brief tells it to read `skills/<name>/SKILL.md` and follow that file.
+3. **Review call.** `implement` calls a `code-review` skill once the work is done, and `tdd` points
+   at it for refactoring. That call lands on whatever review skill the host has; this repository
+   does not ship one (see the skip list below).
+4. **Who commits.** `implement` says to commit the work to the current branch. When the target is
+   this operating repository, the session that spawned the builder commits, never the subagent.
+   That follows the commit protocol in `CLAUDE.md`, under which a subagent's `knowledge/` write is
+   committed by the parent session that spawned it; a builder's code is handled the same way.
+5. **Where specs and tickets go.** `to-spec` and `to-tickets` publish to an issue tracker set up by
+   `setup-matt-pocock-skills`. Here they write plain files in the task's folder unless the operator
+   names an issue tracker for that repository, so their prompt to run the setup skill first does not
+   apply to the default.
+6. **Missing reference.** `tdd` points at a `codebase-design` skill for module and seam vocabulary.
+   That skill is not shipped here, so the reference is inert.
+7. **Target instructions.** `setup-matt-pocock-skills` adds an `## Agent skills` section to the
+   target's `CLAUDE.md` or `AGENTS.md`. It edits the target's agent instructions only after showing
+   the operator the draft. When the target is this operating repository, that file is `CLAUDE.md`,
+   the binding operating contract.
+
 ## Deliberately skipped, with reasons
 
 - `frontend-design`, `vercel-react-best-practices` - already provided as installed plugins in the
@@ -117,6 +200,10 @@ those rows as open until the upstream licence is confirmed, and drop the folders
 - `content-strategy` - this repo owns content strategy in `knowledge/voice/`; a generic planner
   would fight settled doctrine.
 - `adversarial-review` - covered by the built-in `/code-review` plus the installed review skills.
+- `code-review` (from the plan-and-build source) - not taken because hosts ship their own review
+  skill, and a vendored copy under the same name would shadow it. `implement`'s call to it lands on
+  the host's skill (local correction 3). The rest of that repository was not pulled either; none of
+  the seven needs it, apart from the inert `codebase-design` pointer (local correction 6).
 - HyperFrames family, 16 skills (hyperframes, -cli, -media, -registry, website-to-, remotion-to-,
   contribute-catalog, gsap, animejs, waapi, css-animations, lottie, three, typegpu, tailwind) -
   HTML-to-video framework; no programmatic-video motion today. Apache-2.0 under the aggregate's

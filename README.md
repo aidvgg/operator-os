@@ -188,7 +188,8 @@ What you are allowed to do with this code and these files.
 - The three redistributed font families: SIL Open Font License 1.1, text in
   `skills/FONT-LICENSES/OFL-1.1.txt`, copyright notices and provenance in
   `skills/FONT-LICENSES/NOTICE-fonts.md`.
-- Vendored third-party skills: per skill, as recorded in `skills/VENDORED.md`. Four are MIT with
-  the licence text in tree (`skills/LICENSE-mengto-skills`, `skills/NOTICE-mengto.md`); the rest
-  are recorded with the licence as evidenced, and where the only evidence is an upstream README
-  word the row says so rather than asserting MIT.
+- Vendored third-party skills: per skill, as recorded in `skills/VENDORED.md`. Eleven are MIT with
+  the licence text in tree (`skills/LICENSE-mengto-skills` and `skills/NOTICE-mengto.md` for four,
+  `skills/grilling/LICENSE` for the seven plan-and-build skills); the rest are recorded with the
+  licence as evidenced, and where the only evidence is an upstream README word the row says so
+  rather than asserting MIT.

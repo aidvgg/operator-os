@@ -107,7 +107,11 @@ class AdapterGeneratorTest(unittest.TestCase):
         for rel, body in before.items():
             self.assertEqual(body, (self.root / rel).read_bytes(), rel)
         for row in self.manifest["generated_surfaces"]["skill_adapters"]:
-            self.assertNotIn(FLAG_LINE, (self.root / row["path"]).read_text(encoding="utf-8"), row["path"])
+            body = (self.root / row["path"]).read_text(encoding="utf-8")
+            if row.get("user_invoked"):
+                self.assertIn(FLAG_LINE, body, row["path"])
+            else:
+                self.assertNotIn(FLAG_LINE, body, row["path"])
 
     def test_explicit_false_renders_the_same_bytes_as_absent(self):
         self.add_probe()

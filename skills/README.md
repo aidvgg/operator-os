@@ -22,9 +22,9 @@ Written for this operation. These are the ones that carry write licences and ver
 - `call-debrief` - a call, transcript or recollection into eight evidence-bounded sections, with durable facts and real commitments routed into existing owners. No transcript vault or call registry.
 - `run-coding-session` - coding work in another repository or a greenfield build: baseline, frozen task contract, executable gates, fresh-context evaluation. Its net line budget is opt-in and installed by the operator only.
 
-## Vendored reference library (17)
+## Vendored reference library (24)
 
-Third-party craft skills for copy, page types, CRO and SEO, design and build. Provenance and licence, one row per vendored item, plus the deliberately-skipped list: `VENDORED.md`. Licence and attribution files in tree: `LICENSE-mengto-skills` and `NOTICE-mengto.md` (the four MengTo-origin skills). Ten of the seventeen carry no licence text in tree; `VENDORED.md` records their licence as evidenced rather than asserting one.
+Third-party craft skills for copy, page types, CRO and SEO, design and build, plus seven for planning and building code: `grill-me`, `grilling`, `to-spec`, `to-tickets`, `implement`, `tdd`, `setup-matt-pocock-skills` (all but `grilling` and `tdd` are user-invoked). Provenance and licence, one row per vendored item, the plan-and-build local corrections, plus the deliberately-skipped list: `VENDORED.md`. Licence and attribution files in tree: `LICENSE-mengto-skills` and `NOTICE-mengto.md` (the four MengTo-origin skills) and `grilling/LICENSE` (the seven plan-and-build skills). Ten of the twenty-four carry no licence text in tree; `VENDORED.md` records their licence as evidenced rather than asserting one.
 
 They are reference-tier. First-party doctrine wins every conflict (precedence, voice, pricing policy, send authority), none of them carries a `knowledge/` write licence, and none of them can authorize a send.
 
