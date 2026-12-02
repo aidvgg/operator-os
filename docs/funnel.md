@@ -17,7 +17,7 @@ From the repository root, create the personal directory and copy the example con
         cp knowledge/ops/funnel.json personal/funnel.json
     fi
 
-Edit personal/funnel.json. Replace ../../templates/funnel-demo.csv with the path to your tracker, relative to personal/. For example, save the CSV as personal/My contacts.csv and set the path to "My contacts.csv". To try the bundled CSV, set the path to "../templates/funnel-demo.csv". Update the column names to match your file, then run scripts/funnel. It picks up the personal config automatically.
+Edit personal/funnel.json. Replace ../../templates/funnel-demo.csv with the path to your tracker, relative to personal/. For example, save the CSV as personal/My contacts.csv and set the path to "My contacts.csv". Use the explicit demo command above to try the bundled CSV. A personal config pointing to that CSV reports a gap and omits fictional follow-ups. Update the column names to match your file, then run scripts/funnel. It picks up the personal config automatically.
 
 Git ignores personal/. You can also use an absolute tracker path or select a different config. Quote paths with spaces on the command line.
 

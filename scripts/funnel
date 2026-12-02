@@ -125,6 +125,10 @@ def report(config, today):
                 raise ValueError
             seen.add((path, tab))
             labels.add(label)
+            if config.resolve() != DEMO and path == (ROOT / "templates/funnel-demo.csv").resolve():
+                out["gaps"].append(f"{label}: fictional demo CSV; select your own tracker")
+                uncertain.update(("sent", "replies"))
+                continue
             try:
                 rows = local_rows(path, tab)
             except Exception as error:

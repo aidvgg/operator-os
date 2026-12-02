@@ -112,5 +112,15 @@ class Funnel(unittest.TestCase):
             self.assertIn(heading, text.splitlines()[0])
 
 
+    def test_personal_reports_skip_the_bundled_csv_even_under_an_alias(self):
+        alias = self.dir / "contacts-link.csv"
+        alias.symlink_to(ROOT / "templates/funnel-demo.csv")
+        self.settings["sources"].insert(0, {"label": "Outbound", "path": alias.name})
+        out = self.report(self.header + "\nLOCAL-1,2026-04-05,,,", 1)
+        self.assertEqual((out["sent"], out["replies"]), (None, None))
+        self.assertEqual([x["id"] for x in out["followups"]], ["LOCAL-1"])
+        self.assertIn("fictional", out["gaps"][0].lower())
+
+
 if __name__ == "__main__":
     unittest.main()
