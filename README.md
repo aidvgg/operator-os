@@ -50,8 +50,9 @@ end is for the operator who wants to change the machinery by hand. Team or multi
 - One place for the truth about your business, in files you own and can read without any app.
 - A branded proposal and a branded invoice you can generate as a PDF, with the invoice number
   taken from a register so it is never guessed.
-- A daily log with a plan in the morning and a close at night, and a weekly review.
-- A clock that surfaces anything with a deadline before it is late.
+- A daily plan and close, a weekly retro, and an optional business review across your clients.
+- A read-only outreach report with send and reply counts and dated follow-ups from a local tracker.
+- A clock that shows upcoming commitments, overdue work and expired reference pages.
 - Guardrails that stop bank details and keys from ever landing in a saved snapshot, and stop the
   agent from running the few commands that destroy history.
 

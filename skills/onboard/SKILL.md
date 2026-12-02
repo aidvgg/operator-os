@@ -31,8 +31,8 @@ the two disagree on a path or a command, check the tree, fix the wrong one, and 
 5. **Stop on a real failure.** If a command exits non-zero or a file you expected is not there,
    stop, show the exact output, and ask. Do not improvise around it and do not continue to the
    next step as if it passed.
-6. **Repo writes only, no sends, no push.** This skill ends with one commit on the local
-   branch. It never pushes, never creates a remote, never sends anything to anyone.
+6. **Repo writes only, no sends, no push.** A fresh setup ends with one commit on the local
+   branch. Preference-only updates stay local and uncommitted. This skill never pushes, creates a remote or sends anything.
 7. **No em dashes** in anything you write, to the person or into a file. Comma, period, or a
    single hyphen.
 8. **Do not edit these:** `SETUP.md`, `GUIDE.md`, `README.md`, `CHANGELOG.md`,
@@ -64,7 +64,7 @@ A2. Tooling. Run each and record the result; do not ask the person to run anythi
 Nothing in this skill needs node, Chrome, poppler or rclone. Their absence is reported in the
 closing message (step G), not fixed here.
 
-A3. Say this to the person first, in your own words but no longer than this:
+A3. Check A4 before the opening message. For an explicit preference or tracker update, go directly to Optional operating preferences and finish there. For a first run, say this to the person:
 
 > I will set up Operator OS for your business. First I wire the safety checks and create the
 > one private file that will hold your bank details (you fill that in yourself, I never see it).
@@ -72,11 +72,7 @@ A3. Say this to the person first, in your own words but no longer than this:
 > yours, clear the demo data, run the checks, and save the first snapshot. You can stop me at
 > any question.
 
-A4. Detect a previous run. If `grep -c "Northwind Labs" CLAUDE.md` prints `0`, the rebrand has
-already happened. Say so, run step F (verification) to report the state, and offer to re-open the
-interview only for facts marked `TODO(onboard)` in `knowledge/memory.md`,
-`knowledge/business/brand_foundation.md` and `knowledge/business/outbound-offer.md`. Do not wipe
-or rewrite files that already carry the person's identity.
+A4. Check the contract title and the business identity in `knowledge/memory.md`. If already personalized, offer the optional preferences below or help fill specific remaining interview gaps. Read existing settings first and change only the fields the operator requests. End there. The rebrand, demo wipe, empty-register checks and first snapshot apply only to an untouched demo. If the identity sources disagree or setup looks partial, ask which steps have already been completed before changing anything.
 
 ## B. First-run steps
 
@@ -104,9 +100,7 @@ pages for prospect research) need paid third-party API keys; if you ever want th
 copy the example key file at the repo root to its `.local` sibling and paste the keys in
 yourself, and I will never open that file." Do not create the key file in this skill.
 
-B5. Run `scripts/repo-doctor`. On an untouched clone with B1 and B2 done it prints exactly
-`repo-doctor: clean`. If it prints anything else, show it and stop; it is about this machine,
-not the demo.
+B5. Run `scripts/repo-doctor`. Verify any age-related soft warnings against the shipped demo records and explain them. Continue on a clean result or confirmed demo-age warnings. Stop on a hard violation or an unexpected finding.
 
 ## C. The interview
 
@@ -133,6 +127,13 @@ block and ask "anything to change?" before touching a file.
 
 Do not ask for: bank details, the key values, a logo file (offer it in D2 as optional), or
 anything the repo can read for itself.
+
+## Optional operating preferences
+
+Offer these in the first interview and when the operator asks to update operating preferences or set up an outreach tracker. Ask one question at a time. Accept “skip” for any item and proceed without creating a placeholder, applying a default or changing an existing setting. Read back proposed changes before saving. These local settings stay out of Git.
+
+- What routine work may an agent do without asking? Which actions need a check with you first? What limits or restrictions do you want on spending and sending? Save only their answers in `personal/standing-orders.md` under Routine work, Ask first, and Spending and sends as applicable. If they authorize a routine expense in advance, record the named expense, amount limit, frequency and any conditions in their words. Ask which other spending needs approval. A bare budget, an example or a skipped answer grants nothing. Apply the existing client-facing send checklist and host permissions.
+- Which local CSV or Excel workbook holds actual outreach? Follow `docs/funnel.md`. Ask for the path, tab for each workbook source, source labels, five column mappings and follow-up interval in calendar days. Confirm relative paths against the settings directory. Store confirmed settings in `personal/funnel.json`, preserving other sources and fields on updates. Verify with `scripts/funnel --config personal/funnel.json --json`. Report incomplete coverage or an unreadable source. Leave the tracker read-only. Without a confirmed tracker, report outreach as unconfigured. The tracked example in `knowledge/ops/funnel.json` and its CSV are always fictional, including after an upgrade.
 
 ## D. The rebrand
 
@@ -425,7 +426,7 @@ Plain text, short, in this order:
 
 ## Completion criteria
 
-All true, or the run is not done:
+For a preference-only update, verify the requested settings and report exactly what changed or was skipped. For a fresh setup, check all of the following:
 
 - `grep -c "Northwind Labs" CLAUDE.md` prints `0`, and the D9 grep hits only the allowed files.
 - The five F commands print the stated lines.

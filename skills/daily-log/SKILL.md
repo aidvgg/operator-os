@@ -49,6 +49,8 @@ Before dispatching a mode, read this skill's entry in `ai/AGENT_ROUTES.json`. Th
 
 ### `/weekly` (end of ISO week) - retro rollup
 
+For `/weekly detailed`, “detailed weekly review” or “weekly business brief”, follow [Detailed weekly review](references/detailed-weekly.md) and return before the retro steps below.
+
 With no arguments, use the ISO week that just closed.
 
 1. **Pull the business state (if the tooling exists):** run `scripts/horizon` (full mode) and `scripts/money`; read the `ai/DECISIONS.md` rows whose `Review on` date falls in or before this week; note any repo-doctor soft warnings and the `.backup-marker` age. Name every due decision row with a blank or pending Outcome, and its age in days. If this week's commits make an outcome knowable, say so and write the outcome into that row instead of carrying it another week. Skip cleanly any tool that is not built yet.

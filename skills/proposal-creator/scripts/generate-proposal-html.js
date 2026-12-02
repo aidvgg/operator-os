@@ -130,14 +130,18 @@ function secHead(num, title, tight) {
   return `<div class="sec-head${tight ? ' tight' : ''}"><span class="sec-num">${pad2(num)}</span><h2>${esc(title)}</h2></div>`;
 }
 
-// Two-column key/description table with mono uppercase column headers.
-function dtable(headers, rows, col1Pct) {
-  const w = col1Pct || 29;
-  const head = headers
-    ? `<thead><tr><th class="c1" style="width:${w}%;">${esc(headers[0])}</th><th>${esc(headers[1])}</th></tr></thead>`
-    : '';
-  const body = rows.map(([k, v]) =>
-    `<tr><td class="k">${esc(k)}</td><td class="v">${esc(v)}</td></tr>`).join('\n');
+// Column widths are numeric percentages for the corresponding headers.
+function dtable(headers, rows, col1Pct = 29, colWidths) {
+  const sized = Array.isArray(colWidths) && colWidths.length === headers?.length
+    && colWidths.every((w) => Number.isFinite(w) && w > 0 && w <= 100);
+  const cells = (headers || []).map((label, i) => {
+    const width = sized ? colWidths[i] : (i === 0 ? (col1Pct || 29) : null);
+    const style = width ? ` style="width:${width}%;"` : '';
+    return `<th${i === 0 ? ' class="c1"' : ''}${style}>${esc(label)}</th>`;
+  });
+  const head = headers ? `<thead><tr>${cells.join('')}</tr></thead>` : '';
+  const body = rows.map((row) => `<tr>${row.map((v, i) =>
+    `<td class="${i === 0 ? 'k' : 'v'}">${esc(v)}</td>`).join('')}</tr>`).join('\n');
   return `<table class="dtable">${head}<tbody>\n${body}\n</tbody></table>`;
 }
 
@@ -182,8 +186,9 @@ if (data.scopeSections && data.scopeSections.length) {
   secNum++;
   const subs = data.scopeSections.map((ss, i) => {
     const headers = ss.headers || ['Deliverable', 'Description'];
-    const rows = (ss.services || []).map((s) => [s.service, s.description]);
-    return `<h3 class="sub">${secNum}.${i + 1} ${esc(ss.title)}</h3>\n${dtable(headers, rows)}`;
+    const rows = ss.rows || (ss.services || []).map((s) => [s.service, s.description]);
+    const startPage = ss.pageBreakBefore ? ' style="break-before:page"' : '';
+    return `<h3 class="sub"${startPage}>${secNum}.${i + 1} ${esc(ss.title)}</h3>\n${dtable(headers, rows, undefined, ss.colWidths)}`;
   }).join('\n');
   sections.push(`${secOpen('scope')}
 ${secHead(secNum, 'Scope of work', true)}
@@ -252,7 +257,7 @@ for (const cs of data.customSections || []) {
   else if (Array.isArray(cs.content)) inner += numRows(cs.content) + '\n';
   if (cs.table) {
     const pct = cs.table.col1Width ? Math.round((cs.table.col1Width / 9360) * 100) : 29;
-    inner += dtable(cs.table.headers, cs.table.rows, pct) + '\n';
+    inner += dtable(cs.table.headers, cs.table.rows, pct, cs.table.colWidths) + '\n';
   }
   sections.push(`${secOpen(`custom:${cs.heading}`, true)}
 ${secHead(secNum, displayHeading(cs.heading))}
@@ -274,16 +279,15 @@ ${lis}
 
 // Acceptance (signature block)
 secNum++;
+const signed = data.acceptanceSignatures !== false;
+const acceptanceProvider = data.acceptanceProvider || 'Northwind Labs · Rivera Holdings LLC';
 const acceptanceText = data.acceptanceText ||
-  'By signing below, both parties agree to the scope of work, pricing, and terms outlined in this proposal.';
+  (signed ? 'By signing below, both parties agree to the scope of work, pricing, and terms outlined in this proposal.' : 'For discussion only.');
 const closingNote = data.closingNote ||
   `Questions or clarifications on any part of this proposal: contact ${sentBy} at ${contactEmail}.`;
 const sigLine = data.signatureLines === false ? '' : '<div class="sigline"></div>';
-sections.push(`${secOpen('acceptance', true)}
-${secHead(secNum, 'Acceptance')}
-<p class="body accept">${esc(acceptanceText)}</p>
-<table class="sig">
-<thead><tr><th class="l">Client · ${esc(clientEntity)}</th><th class="r">Northwind Labs · Rivera Holdings LLC</th></tr></thead>
+const signatureBlock = signed ? `<table class="sig">
+<thead><tr><th class="l">Client · ${esc(clientEntity)}</th><th class="r">${esc(acceptanceProvider)}</th></tr></thead>
 <tbody>
 <tr><td class="line l">${sigLine}</td><td class="line r">${sigLine}</td></tr>
 <tr><td class="lab l">Signature</td><td class="lab r">Signature</td></tr>
@@ -292,7 +296,11 @@ ${secHead(secNum, 'Acceptance')}
 <tr><td class="line l">${sigLine}</td><td class="line r">${sigLine}</td></tr>
 <tr><td class="lab l">Date</td><td class="lab r">Date</td></tr>
 </tbody>
-</table>
+</table>` : '';
+sections.push(`${secOpen('acceptance', true)}
+${secHead(secNum, data.acceptanceHeading || 'Acceptance')}
+<p class="body accept">${esc(acceptanceText)}</p>
+${signatureBlock}
 <p class="closing">${esc(closingNote)}</p>
 </section>`);
 

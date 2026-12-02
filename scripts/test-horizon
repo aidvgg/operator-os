@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""test-horizon - fixtures for the clock's split of commitments, decision reviews and expired
+pages, in scripts/horizon and in repo-doctor's stale-page check. Offline, temp dirs only.
+
+Usage:
+  python3 scripts/test-horizon
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+HORIZON = Path(__file__).resolve().parent / "horizon"
+DOCTOR = Path(__file__).resolve().parent / "repo-doctor"
+
+
+def ago(days):
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
+def write(root, rel, text):
+    path = Path(root) / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class TestHorizonSplit(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        write(self.root, "knowledge/a.md", f"**Due:** {ago(30)} - pay the invoice\n")
+        write(self.root, "knowledge/live.md", f"**Stale after:** {ago(40)}\n")
+        write(self.root, "outputs/snap.md", f"**Stale after:** {ago(40)}\n")
+        write(self.root, "outputs/later.md", f"**Stale after:** {ago(-3)}\n")
+        # The review is OLDER than the commitment, so ordering by date alone would list it first.
+        write(self.root, "ai/DECISIONS.md",
+              "| Date | Decision | Prediction | Review on | Outcome |\n|---|---|---|---|---|\n"
+              f"| 2026-01-01 | A RULING | p | {ago(40)} | |\n"
+              f"| 2026-01-02 | RE-DATED | p | ~~{ago(50)}~~ {ago(-5)} | ⏳ |\n"
+              "| 2026-01-03 | Event | p | Gate: shipment from 2026-01-15 arrives | |\n"
+              f"| 2026-01-04 | Closed | p | {ago(60)} | ✅ done |\n"
+              "| 2026-01-05 | Undated | p | whenever | |\n")
+
+    def run_horizon(self, *args):
+        done = subprocess.run([sys.executable, str(HORIZON), "--root", str(self.root), *args],
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+        return done.stdout
+
+    def test_brief_counts_pages_apart_and_leads_with_the_commitment(self):
+        out = self.run_horizon("--brief")
+        lines = out.splitlines()
+        self.assertIn("knowledge/a.md", lines[0])
+        self.assertIn("horizon: 1 overdue (worst +30d)", out)
+        self.assertIn("1 decision review(s) overdue", out)
+        self.assertIn("2 expired page(s), not commitments (--pages)", out)
+
+    def test_full_lists_commitments_before_reviews_and_names_only_knowledge_pages(self):
+        out = self.run_horizon()
+        self.assertIn("!! CHRONIC (2)", out)
+        self.assertIn("OVERDUE (2)", out)
+        overdue = out.split("OVERDUE (2)")[1].split("NEXT 14 DAYS")[0]
+        self.assertLess(overdue.index("knowledge/a.md"), overdue.index("ai/DECISIONS.md"))
+        pages = out.split("EXPIRED PAGES (2)")[1]
+        self.assertIn("knowledge/live.md", pages)
+        self.assertIn("1 more under outputs/", pages)
+        self.assertNotIn("outputs/snap.md", out)
+        self.assertNotIn("outputs/later.md", out)
+
+    def test_reviews_follow_the_live_date_gate_or_outcome(self):
+        out = self.run_horizon()
+        upcoming = out.split("NEXT 14 DAYS (1)")[1].split("EVENT GATES (1)")[0]
+        self.assertIn(f"{ago(-5)}  ai/DECISIONS.md  review: RE-DATED", upcoming)
+        self.assertIn("Gate = shipment from 2026-01-15 arrives", out)
+        self.assertIn("REVIEW-DATE PARSE (1)", out)
+        self.assertNotIn("review: Closed", out)
+
+    def test_due_and_expiry_on_one_page_are_distinct(self):
+        write(self.root, "knowledge/live.md",
+              f"**Due:** {ago(-2)} - stale after this date - re-verify or supersede\n"
+              f"**Stale after:** {ago(40)}\n")
+        self.assertIn("NEXT 14 DAYS (2)", self.run_horizon())
+        self.assertIn("expired pages (2)", self.run_horizon("--pages"))
+
+    def test_chronic_excludes_pages(self):
+        out = self.run_horizon("--chronic")
+        self.assertIn("clock-chronic: 2 commitment(s) overdue", out)
+        self.assertIn("worst +30d knowledge/a.md", out)
+
+    def test_pages_lists_every_expired_page_and_nothing_else(self):
+        out = self.run_horizon("--pages")
+        self.assertIn("expired pages (2)", out)
+        self.assertIn("knowledge/live.md", out)
+        self.assertIn("outputs/snap.md", out)
+        self.assertNotIn("outputs/later.md", out)
+        self.assertNotIn("knowledge/a.md", out)
+
+
+class TestDoctorStalePages(unittest.TestCase):
+    def test_outputs_pages_collapse_to_one_counted_line(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, home = Path(temp) / "repo", Path(temp) / "home"
+            (home / ".codex").mkdir(parents=True)
+            (home / ".codex" / "config.toml").write_text("trusted = true\n")
+            write(root, "knowledge/live.md", f"**Stale after:** {ago(40)}\n")
+            write(root, "outputs/one.md", f"**Stale after:** {ago(40)}\n")
+            write(root, "outputs/two.md", f"**Stale after:** {ago(10)}\n")
+            for args in (["init", "-q"], ["config", "user.name", "Test"],
+                         ["config", "user.email", "test@example.test"]):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            env = {**os.environ, "HOME": str(home), "CODEX_HOME": str(home / ".codex")}
+            done = subprocess.run([sys.executable, str(DOCTOR), "--uncached"], cwd=root, env=env,
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(0, done.returncode, done.stdout + done.stderr)
+            stale = [ln for ln in done.stdout.splitlines() if "stale-page:" in ln]
+            self.assertEqual(2, len(stale), done.stdout + done.stderr)
+            self.assertTrue(any("knowledge/live.md" in ln for ln in stale))
+            self.assertTrue(any("2 outputs/ page(s) declared themselves stale" in ln for ln in stale))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

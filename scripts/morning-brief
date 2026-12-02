@@ -12,6 +12,7 @@ down instead of being gathered live while they wait.
 
 Sections, each from its owner:
   horizon      scripts/horizon, the commitments clock (overdue + next 14 days)
+  outreach     scripts/funnel, only with a personal/funnel.json tracker configuration
   logbook      knowledge/ops/logbook/LOGBOOK.md, the LAST LOGGED cursor, and whether
                yesterday is still OPEN
   working tree git status over outputs/ and knowledge/, the reconcile step that
@@ -171,7 +172,10 @@ def main(argv):
                      "(daily-log hard rule 6). This brief is context, not a nudge.")
         parts.append("")
 
-    parts.append(section("Clock (horizon)", run(["python3", "scripts/horizon"], timeout=120)))
+    parts.append(section("Clock (horizon)", run([sys.executable, "scripts/horizon"], timeout=120)))
+    config = REPO / "personal/funnel.json"
+    if config.exists():
+        parts.append(section("Outreach", run([sys.executable, "scripts/funnel", "--config", str(config)])))
     parts.append(section("Logbook cursor", logbook_state()))
     parts.append(section("Working tree", tree_state()))
 
