@@ -121,7 +121,9 @@
           "aliases": [
             "/weekly",
             "weekly review",
-            "weekly retro"
+            "weekly retro",
+            "detailed weekly review",
+            "weekly business brief"
           ],
           "capabilities": {
             "required": [
@@ -399,14 +401,14 @@
         "skill": "onboard",
         "canonical_skill": "skills/onboard/SKILL.md",
         "tier": "first-party",
-        "trigger": "Set up Operator OS for a new operator: first-run steps, plain-language interview, rebrand, demo wipe, verification, first snapshot. Trigger on set up Operator OS for me, make this mine, onboard me, first run after cloning."
+        "trigger": "Set up Operator OS for me, make this mine, onboard me, or first run after cloning. Interview, rebrand, clear demo data and verify. On an existing setup, update my operating preferences or set up my outreach tracker."
       },
       {
         "path": ".claude/skills/onboard/SKILL.md",
         "skill": "onboard",
         "canonical_skill": "skills/onboard/SKILL.md",
         "tier": "first-party",
-        "trigger": "Set up Operator OS for a new operator: first-run steps, plain-language interview, rebrand, demo wipe, verification, first snapshot. Trigger on set up Operator OS for me, make this mine, onboard me, first run after cloning."
+        "trigger": "Set up Operator OS for me, make this mine, onboard me, or first run after cloning. Interview, rebrand, clear demo data and verify. On an existing setup, update my operating preferences or set up my outreach tracker."
       },
       {
         "path": ".agents/skills/operational-enterprise-ai/SKILL.md",
