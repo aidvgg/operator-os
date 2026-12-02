@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Exercise the HTML generator. Add --pdf for Chrome and Poppler page checks."""
+import argparse
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+GENERATOR = ROOT / "skills/proposal-creator/scripts/generate-proposal-html.js"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--pdf", action="store_true")
+args = parser.parse_args()
+
+data = {
+    "clientName": "Acme Retail", "projectTitle": "Store handover",
+    "date": "1 July 2099", "overview": "Review the stock count.",
+    "scopeSections": [
+        {"title": "Receiving checks", "services": [{"service": "Count", "description": "Receiving report"}]},
+        {"title": "Handover checks", "headers": ["Step", "Owner", "Evidence"], "pageBreakBefore": True,
+         "colWidths": [30, 25, 45], "rows": [["Review", "Store lead", "Handover report"]]},
+    ],
+    "customSections": [{"heading": "DEFINITION OF DONE", "table": {
+        "headers": ["Stage", "Owner", "Action", "Record"], "col1Width": 4680,
+        "rows": [["Delivery", "Retail lead", "Approve", "Review minutes"]],
+    }}],
+}
+with tempfile.TemporaryDirectory() as directory:
+    tmp = Path(directory)
+    for signed in (True, False):
+        if signed:
+            data["acceptanceProvider"] = "Northwind & Partners"
+        else:
+            data.update(acceptanceSignatures=False, acceptanceHeading="Discussion status")
+        source = tmp / "input.json"
+        source.write_text(json.dumps(data))
+        html = tmp / "proposal.html"
+        command = ["node", str(GENERATOR), str(source), str(html)]
+        subprocess.run(command + ([] if args.pdf else ["--html-only"]), check=True)
+        body = html.read_text()
+        for expected in ['width:29%;">Deliverable', 'width:45%;">Evidence',
+                         'width:50%;">Stage', '<th>Record</th>', 'Handover report</td>',
+                         'Review minutes</td>', 'style="break-before:page"']:
+            assert expected in body, expected
+        assert ('<table class="sig">' in body) == signed
+        assert ("Northwind &amp; Partners" in body) == signed
+        assert ("By signing below" in body) == signed
+        heading = "Acceptance" if signed else "Discussion status"
+        assert f"<h2>{heading}</h2>" in body
+        assert '<p class="closing">' in body
+        if args.pdf:
+            pdf = html.with_suffix(".pdf")
+            pages = subprocess.check_output(["pdftotext", "-layout", str(pdf), "-"], text=True).lower().split("\f")
+            def page_of(label):
+                return next(i for i, page in enumerate(pages) if label in page)
+            assert page_of("handover checks") == page_of("receiving checks") + 1
+            assert page_of("handover report") == page_of("handover checks")
+            text = " ".join(pages)
+            for expected in ["review minutes", heading.lower()]:
+                assert expected in text, expected
+            assert ("signature" in text) == signed
+            assert ("northwind & partners" in text) == signed
+print("Proposal layout checks passed.")

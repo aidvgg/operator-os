@@ -198,6 +198,7 @@ same Verification section. Never use it because it feels faster; the standard is
 - The generator auto-handles all formatting: provide clean text content in the JSON
 - `customSections` render in the same visual language automatically: string content becomes a paragraph, array content becomes accent-numbered rows, `table` becomes a Deliverable/Description-style table (`col1Width` in DXA still respected, converted to a percentage)
 - `paymentTerms` items can be `{ "text": ..., "amount": "$4,500" }` objects - amounts then render in the design's right-aligned mono column; plain strings still work
-- Known simplification vs the design source: bespoke three-column anatomies (the design's Sequencing table) render through the generic two-column forms; per-section page breaks are available via `pageBreaks` keys (`custom:<HEADING>`)
+- The HTML/PDF generator supports multi-column `headers` and `rows` in scope subsections and custom tables. Use `colWidths` to align columns across tables and `pageBreakBefore` to start a scope subsection on a fresh page.
+- For a discussion document, set `acceptanceSignatures` to false and choose an `acceptanceHeading` and `acceptanceText`. A signed proposal can override its provider label with `acceptanceProvider`.
 - ALL-CAPS headings in data ("DEFINITION OF DONE") display sentence-cased ("Definition of done"); the JSON keeps the caps form for schema compatibility
 - The HTML is self-contained and click-editable in a browser for a quick visual pass, but the data JSON is the source of truth: edit the JSON and regenerate, never hand-edit the HTML

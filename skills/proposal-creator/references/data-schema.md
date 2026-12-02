@@ -115,7 +115,10 @@ the input here and see the output there.
   "footerRight": "Footer-right override (default: 'Northwind Labs · operating under Rivera Holdings LLC')",
   "outOfScope": [ { "item": "Named exclusion", "note": "Why it is excluded / where it lives instead" } ],
   "additionalWork": "With outOfScope present, renders as the intro paragraph of an 'Out of scope' section; alone, renders as its own 'Additional work' section",
-  "acceptanceText": "Acceptance intro override",
+  "acceptanceHeading": "Final section title (default: Acceptance)",
+  "acceptanceProvider": "Provider label in the signature block (default: Northwind Labs · Rivera Holdings LLC)",
+  "acceptanceSignatures": "Set false to omit the entire signature block for a discussion document (default: true)",
+  "acceptanceText": "Final section intro override. Unsigned documents default to For discussion only.",
   "closingNote": "Closing contact line override",
   "accent": "Accent hex (default '#e89b5c'; design options: '#e89b5c', '#d97757', '#2a241d')",
   "density": "compact | standard | relaxed (body-size scale 0.94 / 1 / 1.06)",
@@ -130,6 +133,25 @@ CLI flags: `--paper letter|a4` (default letter), `--html-only` (skip the Chrome 
 `pageBreaks` keys: `overview`, `scope`, `investment`, `covers`, `outofscope`, `additional`,
 `terms`, `acceptance`, plus `custom:<HEADING>` for any custom section (heading as written in the
 JSON). The default is `["scope", "investment", "acceptance"]`.
+
+In the HTML/PDF generator, a scope subsection or custom section table can supply
+`headers` and `rows` with one cell per column. For example, a scope subsection
+can use the following fields in place of `services`.
+
+```json
+{
+  "title": "Delivery checks",
+  "headers": ["Deliverable", "Owner", "Acceptance"],
+  "rows": [["Inventory report", "Store lead", "Matches the signed count"]],
+  "colWidths": [35, 25, 40],
+  "pageBreakBefore": true
+}
+```
+
+`colWidths` is optional. Supply a positive numeric percentage per header, totaling
+100. When omitted, the first column uses the standard 29% or the custom table's
+`col1Width` in DXA. The other columns share the remaining space.
+`pageBreakBefore` starts a scope subsection on a fresh printed page.
 
 Copy rules: no em dashes, no en dashes anywhere in the data strings
 (`knowledge/voice/copy-rules.md`); write ranges as `15-30%`. The generator warns per offending
