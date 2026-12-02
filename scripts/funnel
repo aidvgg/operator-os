@@ -19,9 +19,12 @@ UNKNOWN = object()
 def is_demo_csv(path):
     if path == DEMO_CSV.resolve():
         return True
-    if path.suffix.lower() != ".csv" or path.stat().st_size != DEMO_CSV.stat().st_size:
+    if path.suffix.lower() != ".csv":
         return False
-    sample = DEMO_CSV.read_bytes()
+    try:
+        sample = DEMO_CSV.read_bytes()
+    except FileNotFoundError:
+        return False
     with path.open("rb") as candidate:
         return candidate.read(len(sample) + 1) == sample
 
