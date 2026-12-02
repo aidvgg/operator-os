@@ -122,5 +122,20 @@ class Funnel(unittest.TestCase):
         self.assertIn("fictional", out["gaps"][0].lower())
 
 
+    def test_exact_copy_is_fictional_but_an_edited_tracker_is_read(self):
+        starter = self.dir / "personal pipeline.csv"
+        starter.write_bytes((ROOT / "templates/funnel-demo.csv").read_bytes())
+        self.settings["sources"].append({"label": "Pipeline", "path": starter.name})
+        live = self.header + "\nLIVE-1,2026-04-05,,,"
+        out = self.report(live, 1)
+        self.assertEqual((out["sent"], out["replies"]), (None, None))
+        self.assertEqual([x["id"] for x in out["followups"]], ["LIVE-1"])
+        self.assertIn("fictional", out["gaps"][0].lower())
+        starter.write_text(self.header + "\nNEW-1,2026-04-06,,,")
+        edited = self.report(live)
+        self.assertEqual(edited["sent"], 2)
+        self.assertEqual([x["id"] for x in edited["followups"]], ["LIVE-1", "NEW-1"])
+
+
 if __name__ == "__main__":
     unittest.main()

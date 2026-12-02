@@ -11,8 +11,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PERSONAL = ROOT / "personal/funnel.json"
 DEMO = ROOT / "knowledge/ops/funnel.json"
+DEMO_CSV = ROOT / "templates/funnel-demo.csv"
 FIELDS = ("id", "sent", "reply", "followed", "held")
 UNKNOWN = object()
+
+
+def is_demo_csv(path):
+    if path == DEMO_CSV.resolve():
+        return True
+    if path.suffix.lower() != ".csv" or path.stat().st_size != DEMO_CSV.stat().st_size:
+        return False
+    sample = DEMO_CSV.read_bytes()
+    with path.open("rb") as candidate:
+        return candidate.read(len(sample) + 1) == sample
 
 
 def local_rows(path, tab):
@@ -125,11 +136,11 @@ def report(config, today):
                 raise ValueError
             seen.add((path, tab))
             labels.add(label)
-            if config.resolve() != DEMO and path == (ROOT / "templates/funnel-demo.csv").resolve():
-                out["gaps"].append(f"{label}: fictional demo CSV; select your own tracker")
-                uncertain.update(("sent", "replies"))
-                continue
             try:
+                if config.resolve() != DEMO and is_demo_csv(path):
+                    out["gaps"].append(f"{label}: fictional demo CSV; select your own tracker")
+                    uncertain.update(("sent", "replies"))
+                    continue
                 rows = local_rows(path, tab)
             except Exception as error:
                 detail = str(error) if type(error) is ValueError and str(error) == "XLSX needs openpyxl" else "cannot read source or tab"
