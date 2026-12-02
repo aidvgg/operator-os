@@ -556,6 +556,7 @@ Small scripts, each doing one job. They are the OS's reflexes.
 | `scripts/repo-doctor` (range) | pre-push | The backstop a bypassed commit cannot outlive. Resolves what the remote actually holds with `git ls-remote`, then scans every transferred commit in a throwaway worktree. Blocks and names the offending sha. |
 | `scripts/horizon` | session start, the daily-log plan and `/weekly` modes | The deadline clock. Surfaces overdue items and anything due in the next 14 days from `**Due:**` tokens across the repo. |
 | `scripts/money` | after any invoice change | Cash rollup. Parses the register into `MONEY.md`: collected, outstanding, run-rate, concentration by owner. Fails loud on an unparseable row, a total that disagrees, or an open receivable with no armed `**Due:**` line. An **empty** register is not a failure: it exits 0 and writes a zeroed rollup that says so, so a `$0` here never has to be read as a broken parser. |
+| `scripts/funnel` | on demand, or in the morning brief after configuration | Send and reply counts, dated follow-ups, and gaps in local CSV or XLSX trackers. See [local outreach setup](#local-outreach-setup). |
 | `scripts/backup-sensitive` | on demand, weekly via launchd (macOS) or cron (Linux) | Encrypted archive of the gitignored local-only files. Passphrase lives only in your Keychain, or on Linux in the 0600 file named by `OPERATOR_OS_BACKUP_PASSPHRASE_FILE`. |
 | `scripts/pdf-check` / `scripts/docx-check` | inside the document skills | Proves a generated file is really that format, not renamed text, before you send it. |
 | `scripts/sync-agent-adapters` | after routing or contract changes | Regenerates the cross-model adapter views from one owner. |
@@ -570,6 +571,21 @@ what the agent is about to run.
 
 The design principle across all of them: **fail loud, never silently pass.** A guardrail that is not
 sure stops you. A scan that could not complete is not a scan that came back clean.
+
+### Local outreach setup
+
+Try the fictional tracker with `python3 scripts/funnel --config knowledge/ops/funnel.json --as-of 2026-04-10`.
+It shows six sends, one reply and three dated follow-ups. Run `python3 scripts/horizon --pages`
+to see which reference pages need review. Try the signed and unsigned proposal examples with
+`python3 scripts/test-proposal-layout` (add `--pdf` with Chrome and Poppler installed).
+
+To use your tracker, say “set up my outreach tracker” or follow the [column mapping
+and workbook instructions](docs/funnel.md). Keep existing personal settings on
+upgrades. Say “update my operating preferences” to change individual standing orders
+or tracker settings in a personalized copy. Skip any preference you want to leave alone.
+
+Run `python3 scripts/morning-brief --stdout --no-network` to see your local outreach beside
+the clock and logbook. Incomplete sources are named alongside confirmed follow-ups.
 
 ### The agent-hands failure contract
 

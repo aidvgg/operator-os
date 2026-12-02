@@ -6,7 +6,25 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
 
 ## [Unreleased]
 
+### Added
+
+- A read-only local CSV or Excel outreach report with dated follow-ups and source gaps.
+  Configured trackers also appear in the offline morning brief.
+- A detailed weekly business brief with current and prior-week evidence, and optional
+  onboarding for local standing orders and tracker settings.
+- Custom proposal tables support additional columns and widths. Scope subsections can
+  start on a new page, and discussion documents can omit signatures.
+
+### Migration
+
+- Existing operators can say “update my operating preferences” to change individual
+  settings. Keep your personal files and identity edits when merging. The demo
+  tracker stays fictional. See [local outreach setup](SETUP.md#local-outreach-setup).
+
 ### Fixed
+
+- Expired reference pages have their own section in the deadline clock. Use
+  `scripts/horizon --pages` to list them.
 
 - The net line budget counts end-to-end browser specs as tests, which are reported, not budgeted.
   Files under an `e2e/` directory and files named `*.e2e.ts` or `*.e2e.tsx` used to count as

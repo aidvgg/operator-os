@@ -181,6 +181,16 @@ One sentence a day. Each one runs one of the agent's recipes (the folder calls t
   `knowledge/ops/logbook/reviews/`: planned versus done, money collected and outstanding, what
   slipped. Recipe: daily-log again.
 
+For a wider Friday review, say **“weekly business brief.”** It covers cash, outreach, delivery,
+capacity and next decisions. It compares the week's figures where dated evidence exists and
+marks missing baselines. With repository writes available, the brief stays in
+`outputs/ops/business-briefs/` on your computer.
+
+Say **“set up my outreach tracker”** to connect a local CSV or Excel workbook. The next morning
+brief will show actual sends, replies and dated follow-ups. On an existing setup, **“update my
+operating preferences”** lets you change a tracker or standing instruction individually.
+You can skip any question.
+
 One more, any day you said something worth sharing: "harvest this session." The agent pulls one to
 three short post ideas, each backed by a real fact from the session, into `outputs/content/seeds/`.
 Recipe: harvest. It never posts.

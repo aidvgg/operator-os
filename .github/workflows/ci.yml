@@ -26,6 +26,14 @@ jobs:
       - name: Run repo-doctor
         run: ./scripts/repo-doctor
 
+      - name: Run operator workflow fixtures
+        run: |
+          python -m pip install openpyxl==3.1.5
+          ./scripts/test-funnel
+          ./scripts/test-operator-workflows
+          ./scripts/test-horizon
+          ./scripts/test-proposal-layout
+
       - name: Check generated agent adapters are current
         run: ./scripts/sync-agent-adapters --check
 

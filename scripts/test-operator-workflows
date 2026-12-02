@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Verify the offline morning brief and discovery of optional operator workflows."""
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class MorningBrief(unittest.TestCase):
+    def test_operator_tracker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            (repo / "scripts").mkdir()
+            for script in ["morning-brief", "horizon", "clock_grammar.py", "funnel"]:
+                shutil.copy2(ROOT / "scripts" / script, repo / "scripts")
+            shutil.copy2(ROOT / ".gitignore", repo)
+            personal = repo / "personal"
+            personal.mkdir()
+            config = personal / "funnel.json"
+            settings = json.loads((ROOT / "knowledge/ops/funnel.json").read_text())
+
+            def brief():
+                return subprocess.check_output(
+                    [sys.executable, repo / "scripts/morning-brief", "--no-network", "--stdout"],
+                    cwd=repo, text=True)
+
+            self.assertNotIn("## Outreach", brief())
+            tracker = personal / "fixture.csv"
+            tracker.write_text(",".join(settings["columns"].values()) + "\nLOCAL-1,2000-01-01,,,\n")
+            settings["sources"] = [{"label": "Fixture", "path": tracker.name}]
+            config.write_text(json.dumps(settings))
+            report = brief()
+            self.assertIn("## Outreach", report)
+            self.assertIn("Sent 1", report)
+            self.assertIn("Fixture  LOCAL-1", report)
+
+            settings["sources"].append({"label": "Second", "path": "missing.csv"})
+            config.write_text(json.dumps(settings))
+            report = brief()
+            self.assertIn("Incomplete: Second: cannot read source or tab", report)
+            self.assertIn("Fixture  LOCAL-1", report)
+            self.assertFalse((repo / "outputs").exists())
+            for path in ["personal/funnel.json", "outputs/ops/briefs/example.md"]:
+                subprocess.run(["git", "check-ignore", "-q", path], cwd=repo, check=True)
+
+
+class Discovery(unittest.TestCase):
+    def test_weekly_modes_and_preference_updates(self):
+        registry = json.loads((ROOT / "ai/AGENT_ROUTES.json").read_text())
+        daily = next(flow for flow in registry["workflows"] if flow["id"] == "daily-log")
+        weekly = next(mode for mode in daily["modes"] if mode["id"] == "weekly")
+        for alias in ["weekly review", "detailed weekly review", "weekly business brief"]:
+            self.assertIn(alias, weekly["aliases"])
+        skill = ROOT / daily["canonical_skill"]
+        self.assertIn("reviews/YYYY-Www.md", skill.read_text())
+        reference = "references/detailed-weekly.md"
+        self.assertIn(f"]({reference})", skill.read_text())
+        self.assertIn("outputs/ops/business-briefs/", (skill.parent / reference).read_text())
+        for host in [".agents", ".claude"]:
+            adapter = (ROOT / host / "skills/onboard/SKILL.md").read_text()
+            for trigger in ["update my operating preferences", "set up my outreach tracker"]:
+                self.assertIn(trigger, adapter.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
