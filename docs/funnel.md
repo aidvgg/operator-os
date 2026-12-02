@@ -8,7 +8,16 @@ Six contacts received outreach and one replied. COAST-01 was due April 8, COAST-
 
 ## Use your own tracker
 
-Copy knowledge/ops/funnel.json to personal/funnel.json and edit the copy. The command uses this personal config automatically. Git ignores personal/, so you can store a private tracker there too. Relative paths start at the config directory. Absolute paths can point to files elsewhere on your computer. Quote paths with spaces on the command line.
+From the repository root, create the personal directory and copy the example config on first use.
+
+    mkdir -p personal
+    if [ ! -e personal/funnel.json ]; then
+        cp knowledge/ops/funnel.json personal/funnel.json
+    fi
+
+Edit personal/funnel.json. Replace ../../templates/funnel-demo.csv with the path to your tracker, relative to personal/. For example, save the CSV as personal/My contacts.csv and set the path to "My contacts.csv". To try the bundled CSV, set the path to "../templates/funnel-demo.csv". Update the column names to match your file, then run scripts/funnel. It picks up the personal config automatically.
+
+Git ignores personal/. You can also use an absolute tracker path or select a different config. Quote paths with spaces on the command line.
 
     scripts/funnel --config "/path to settings/funnel.json"
 
