@@ -101,5 +101,16 @@ class Funnel(unittest.TestCase):
         self.assertEqual(path.read_bytes(), original)
 
 
+    def test_zero_results_identify_their_source(self):
+        self.report(self.header)
+        for config, mode, heading in [(DEMO, "fictional_demo", "Fictional demo"),
+                                      (self.config, "configured", "Configured tracker")]:
+            cmd = [ROOT / "scripts/funnel", "--config", config, "--as-of", "2000-01-01"]
+            data = json.loads(subprocess.check_output([*cmd, "--json"]))
+            self.assertEqual((data["mode"], data["sent"], data["followups"]), (mode, 0, []))
+            text = subprocess.check_output(cmd, text=True)
+            self.assertIn(heading, text.splitlines()[0])
+
+
 if __name__ == "__main__":
     unittest.main()

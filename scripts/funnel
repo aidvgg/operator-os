@@ -149,10 +149,13 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     out = report(args.config, args.as_of)
+    demo = args.config.resolve() == DEMO
+    out["mode"] = "fictional_demo" if demo else "configured"
     if args.json:
         print(json.dumps(out, indent=2))
     else:
-        print(f"Outreach as of {out['as_of']}")
+        heading = "Fictional demo" if demo else "Configured tracker"
+        print(f"Outreach as of {out['as_of']} ({heading})")
         for metric in ("sent", "replies"):
             print(metric.title(), out[metric] if out[metric] is not None else "unknown")
         if out["gaps"]:

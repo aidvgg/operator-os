@@ -6,6 +6,8 @@ Try the fictional CSV from the repository root.
 
 Six contacts received outreach and one replied. COAST-01 was due April 8, COAST-02 is due April 10 and COAST-03 is due April 13. Run scripts/funnel for the current date. Add --json for machine-readable output.
 
+The heading identifies the shipped data as fictional even when no follow-ups are due. The JSON mode is fictional_demo for the shipped config and configured for other configs.
+
 ## Use your own tracker
 
 From the repository root, create the personal directory and copy the example config on first use.
