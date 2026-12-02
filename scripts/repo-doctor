@@ -1674,6 +1674,7 @@ def main() -> int:
         # and the file that caused it was never named. Same shape the allow-file parser was
         # hardened against.
         stale_re = re.compile(r"(?im)^\**\s*stale after:?\**\s*(\d{4}-\d{2}-\d{2})")
+        expired_outputs = 0
         for base in ("knowledge", "outputs"):
             for p in (ROOT / base).rglob("*.md"):
                 rel = str(p.relative_to(ROOT))
@@ -1687,8 +1688,13 @@ def main() -> int:
                                 f"which is not a real calendar date, so this page can never "
                                 f"expire. Fix the value")
                     continue
-                if stale_d < date.today():
+                if stale_d < date.today() and base == "outputs":
+                    expired_outputs += 1
+                elif stale_d < date.today():
                     soft.append(f"stale-page: {rel} declared itself stale after {m.group(1)}, re-verify or supersede")
+        if expired_outputs:
+            soft.append(f"stale-page: {expired_outputs} outputs/ page(s) declared themselves stale. "
+                        f"Run scripts/horizon --pages for their paths")
         # 6d. dead pointers: backtick path refs to files that do not exist locally.
         # Three repairs it took to make this usable. (1) `path/file.md:32` is the repo's own
         # citation form (.claude/agents/client-sim.md instructs agents to use it), so the
