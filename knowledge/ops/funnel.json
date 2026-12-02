@@ -1,0 +1,11 @@
+{
+  "follow_up_days": 5,
+  "sources": [{"label": "Fictional demo", "path": "../../templates/funnel-demo.csv"}],
+  "columns": {
+    "id": "Contact ID",
+    "sent": "First sent",
+    "reply": "Replied on",
+    "followed": "Follow-up sent",
+    "held": "On hold"
+  }
+}

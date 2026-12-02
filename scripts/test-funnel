@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Exercise the local tracker through its command-line interface."""
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEMO = ROOT / "knowledge/ops/funnel.json"
+
+
+class Funnel(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.config = self.dir / "config.json"
+        self.table = self.dir / "my contacts.csv"
+        self.settings = json.loads(DEMO.read_text())
+        self.settings["sources"] = [{"label": "Demo", "path": self.table.name}]
+        self.header = ",".join(self.settings["columns"].values())
+
+    def report(self, rows, expected=0):
+        self.table.write_text(rows)
+        self.config.write_text(json.dumps(self.settings))
+        result = subprocess.run([ROOT / "scripts/funnel", "--config", self.config, "--json",
+                                 "--as-of", "2026-04-10"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertNotIn("PRIVATE-TEXT", result.stdout + result.stderr)
+        self.assertEqual(self.table.read_text(), rows)
+        return json.loads(result.stdout)
+
+    def test_only_sent_contacts_count(self):
+        rows = [self.header + ",Notes", "A,2026-04-05,,,,PRIVATE-TEXT", "B,,,,,",
+                "C,2026-04-02,2026-04-03,,,", "D,2026-04-04,,,yes,",
+                "E,2026-04-01,,2026-04-06,,"]
+        out = self.report("\n".join(rows))
+        self.assertEqual((out["sent"], out["replies"]), (4, 1))
+        self.assertEqual([(x["id"], x["due"]) for x in out["followups"]], [("A", "2026-04-10")])
+
+
+    def test_missing_columns(self):
+        out = self.report("Contact ID,First sent\nA,2026-04-02", 1)
+        self.assertEqual((out["sent"], out["replies"], out["followups"]), (1, None, []))
+
+    def test_partial_and_conflicting_evidence(self):
+        rows = [self.header, "A,2026-04-01,,,", "A,2026-04-01,,,", ",2026-04-01,,,",
+                "B,PRIVATE-TEXT,,,", "C,,2026-04-02,,", "D,2026-04-01,,,"]
+        out = self.report("\n".join(rows), 1)
+        self.assertEqual((out["sent"], out["replies"]), (None, None))
+        self.assertEqual([x["id"] for x in out["followups"]], ["D"])
+        self.assertEqual(len(out["gaps"]), 5)
+
+    def test_unknown_dates_and_hold(self):
+        rows = [self.header, "A,2026-04-01,", "B,2026-04-01,,,PRIVATE-TEXT",
+                "C,2026-04-01,2026-03-31,,", "D,2026-04-01,,PRIVATE-TEXT,"]
+        out = self.report("\n".join(rows), 1)
+        self.assertEqual((out["sent"], out["replies"], out["followups"]), (4, None, []))
+
+    def test_history_and_interval(self):
+        self.settings["follow_up_days"] = 2
+        rows = [self.header, "A,2026-04-10,2026-04-12,,", "B,2026-04-04,,2026-04-11,",
+                "C,2026-04-12,,,"]
+        out = self.report("\n".join(rows))
+        self.assertEqual((out["sent"], out["replies"]), (2, 0))
+        self.assertEqual([(x["id"], x["due"]) for x in out["followups"]],
+                         [("B", "2026-04-06"), ("A", "2026-04-12")])
+
+    def test_missing_source(self):
+        self.settings["sources"].append({"label": "Absent", "path": "PRIVATE-TEXT.csv"})
+        out = self.report(self.header + "\nC,2026-04-03,,,", 1)
+        self.assertEqual((out["sent"], out["replies"]), (None, None))
+        self.assertEqual([x["id"] for x in out["followups"]], ["C"])
+
+    def test_zero_and_unreadable(self):
+        out = self.report(self.header)
+        self.assertEqual((out["sent"], out["replies"], out["followups"]), (0, 0, []))
+        for malformed in ("", self.header + '\nA,"PRIVATE-TEXT'):
+            self.assertIsNone(self.report(malformed, 1)["sent"])
+
+    def test_workbook_tabs_and_mapped_headers(self):
+        try:
+            from openpyxl import Workbook
+        except ImportError:
+            self.skipTest("optional XLSX dependency")
+        from datetime import date
+        book = Workbook()
+        sheet = book.create_sheet("Queue")
+        sheet.append(["Key", "First sent", "Replied on", "Follow-up sent", "On hold"])
+        sheet.append(["X", date(2026, 4, 5), None, None, None])
+        path = self.dir / "tracker.xlsx"
+        book.save(path)
+        original = path.read_bytes()
+        self.settings["columns"]["id"] = "Key"
+        self.settings["sources"].append({"label": "Second", "path": path.name, "tab": "Queue"})
+        out = self.report("Key,First sent,Replied on,Follow-up sent,On hold\nX,2026-04-02,,,")
+        self.assertEqual((out["sent"], out["replies"]), (2, 0))
+        self.assertEqual([(x["source"], x["id"]) for x in out["followups"]],
+                         [("Demo", "X"), ("Second", "X")])
+        self.assertEqual(path.read_bytes(), original)
+
+
+if __name__ == "__main__":
+    unittest.main()
