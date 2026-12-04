@@ -1,0 +1,236 @@
+# A self-hosted Rakazo server for your bots
+
+**Stale after:** 2027-03-04 - this page describes a third-party project that ships a release every few days. Re-check every step against the release you run.
+
+This add-on is optional. Nothing else in Operator OS needs it, and a copy that never installs it is unchanged. It is written for a solo operator who is comfortable in a terminal, or for the agent working for one. Every command below is run from the root of your Operator OS checkout unless the step says otherwise.
+
+## What this is and what it is not
+
+Rakazo is an open-source, self-hosted bots platform: bots with memory, routines, apps and a computer of their own. Its repository is github.com/elie222/rakazo, under the Apache-2.0 licence as that repository stated it. It is pre-1.0 and ships a release every few days. It has a web app and desktop and phone apps, and each can be pointed at a server of your own ("Use a custom server"). rakazo.com is the maker's paid hosted service. It is separate from a server of your own, which bills nothing.
+
+The add-on is two commands and this page.
+
+- `scripts/rakazo-host` runs on the server's host. It changes the server's non-secret settings, starts the stack, creates the first account, takes and checks backups, runs a restore drill, restarts the supervisor after a Docker restart, and makes the bots' computer ready to work in your repo. Run it with no arguments for its usage text.
+- `scripts/agent-git` runs inside the bots' computer, linked there as `git`. It applies the same destructive-git check your own agents get before it hands the command to the real git.
+
+It is not an installer. Rakazo's own installer does the install, and you run it. The add-on does not install Docker, does not upgrade Rakazo by itself, does not set up remote access for you, and does not write your bots, their routines or their Vault entries.
+
+## What you need
+
+- A Linux host with Docker that stays on. Ubuntu under WSL2 counts. Hosting on macOS or on native Windows was not tried.
+- Room for the images and the stack. On the install these steps come from, the images took about 5.4 GB at v0.16.0 (app 3 GB, computer 2.4 GB), the five services used about 1.25 GB of memory when idle, and one bot computer was capped at 2 GiB of memory by default.
+- Python 3.9 or newer and this repository on that host, so you can run `scripts/rakazo-host` there.
+- For the bots to push: a GitHub account that can make a fine-grained token for your repository.
+
+Rakazo publishes two images: ghcr.io/elie222/rakazo/app (the API, worker, web, supervisor and migrations) and ghcr.io/elie222/rakazo/computer (the bots' computer). The install from published images also runs Postgres 16.
+
+The add-on looks for things in these places, each of which you can change through the environment:
+
+- the stack folder Rakazo's installer writes: `~/rakazo` (`RAKAZO_DIR`)
+- the backups folder: `~/backups/rakazo` (`RAKAZO_BACKUPS`)
+- where your clone is mounted inside the bots' computer: `/srv/operator-os` (`RAKAZO_REPO_MOUNT`)
+- what the computer's container name starts with: `rakazo-bot-team` (`RAKAZO_COMPUTER_NAME`)
+
+## Install
+
+Do these steps in this order. Each one depends on the one before.
+
+1. Pin a release. Pick a release tag from Rakazo's releases page and read its changelog. Set it in your shell for the steps below, replacing the placeholder with the tag you picked:
+
+        TAG=vX.Y.Z
+
+2. Make the stack folder, readable only by you:
+
+        mkdir -p ~/rakazo
+        chmod 700 ~/rakazo
+
+3. Fetch Rakazo's installer, install-images.sh, from Rakazo's repository as it is at that tag (not from the default branch), into the stack folder. Read it whole before you run it. As read at v0.13.0, it downloads the published-images compose file and an example settings file into its own folder, writes the settings file there with generated secrets (mode 600), pulls the images and starts them. Its one step outside the folder is a restricted-egress firewall script run with sudo, which it skips when `SANDBOX_COMPUTER_EGRESS` is already set before it runs. As read at v0.16.0, it also installs Docker when Docker is missing and it runs as root, and it prunes the images it replaced. Your release may differ; that is why you read it.
+
+4. Prepare only. This writes the settings file and starts nothing:
+
+        (cd ~/rakazo && RAKAZO_IMAGE_TAG=$TAG bash install-images.sh --prepare-only)
+
+5. Set the keys before the first start. The settings file holds the generated secrets, so never open it, print it or copy it into a chat. Change it only with `scripts/rakazo-host set`, which changes only the keys it lists, prints key names and never a value, keeps every other line as it was, and refuses a value with a line break, a quote or a hash mark. Replace the address with the one your apps will use (see "Reaching it from your devices"); all three address keys take the same address, and `RAKAZO_HOST` takes its host name:
+
+        ADDR=https://rakazo.example.com
+        scripts/rakazo-host set RAKAZO_IMAGE_TAG=$TAG RAKAZO_COMPUTER_IMAGE_TAG=$TAG \
+            WEB_ORIGIN=$ADDR BETTER_AUTH_URL=$ADDR API_URL=$ADDR RAKAZO_HOST=rakazo.example.com \
+            RAKAZO_WEB_BIND=127.0.0.1 SIGNUPS_ENABLED=false CONTENT_ENCRYPTION=on SANDBOX_COMPUTER_EGRESS=auto
+
+    Sign-ups stay off from the first start. Because `SANDBOX_COMPUTER_EGRESS` is now set, the installer skips its firewall step; see "Limits" for what that leaves open.
+
+6. Run the installer:
+
+        (cd ~/rakazo && RAKAZO_IMAGE_TAG=$TAG bash install-images.sh)
+
+7. Create the first account at a terminal with `scripts/rakazo-host owner`, as the next section says.
+
+From then on, a changed key reaches the containers on the next `scripts/rakazo-host up`, which recreates only the services whose settings changed. `up` starts the stack and waits until it is healthy, for at most ten minutes:
+
+    scripts/rakazo-host up
+
+Keep a copy of the settings file somewhere safe, by hand. The `ENCRYPTION_KEY` in it has no copy anywhere else: losing the file strands stored credentials and encrypted content, and the backups do not hold it.
+
+## First account
+
+For an installation without email, Rakazo's accounts guide uses its bootstrap command with sign-ups off, which makes one verified account and its space. `owner` runs that command for you:
+
+    scripts/rakazo-host owner
+
+Run it at a terminal; it refuses otherwise. Over ssh, use `ssh -t`. It asks for the email, then the password twice through hidden prompts, and refuses a password under 16 characters or two entries that differ. The password reaches Rakazo through the environment, never as an argument, and is written to no file.
+
+Sign in with that account in the web app. On the first visit Rakazo's onboarding creates a first bot when none exists. As read at v0.13.0, Rakazo allows 10 sign-ins per 15 minutes, and a sign-up on a closed server is refused with `REGISTRATION_CLOSED`.
+
+## Reaching it from your devices
+
+The web listens on 127.0.0.1 port 5173 and the API on 127.0.0.1 port 3100. The web passes `/api` and `/rpc` through to the API, so only the web port is ever served to a device. Putting that port in front of your devices is yours to set up.
+
+The phone app ends every request after 8 seconds and then says it could not reach the server (read in the app's source at v0.13.0). It takes a bot's reply and every live change through one long `text/event-stream` request. So before you rely on a route, time it from outside several times, the first try cold, against that 8 second limit. A page that answers once proves nothing.
+
+On the install these steps come from:
+
+- An address kept inside a private network (Tailscale Serve) worked.
+- The same address made public through Tailscale Funnel took 3 to 15 seconds a request and was unusable for the app.
+- A named Cloudflare tunnel on a domain whose DNS zone is on Cloudflare answered in 0.3 to 0.4 seconds. With a Cloudflare tunnel, Cloudflare ends the TLS connection at its edge, so traffic passes through Cloudflare in the clear on its way into the tunnel.
+
+Cloudflare's free quick tunnels are ruled out for the app: Cloudflare's own page says they do not support Server-Sent Events, carry no uptime guarantee and get a new host name each time.
+
+To move to a new address, set `WEB_ORIGIN`, `BETTER_AUTH_URL`, `API_URL` and `RAKAZO_HOST` again with `scripts/rakazo-host set`, then run `scripts/rakazo-host up`.
+
+## Backup
+
+    scripts/rakazo-host backup
+
+A backup is two files: the database dump (`pg_dump` custom format, run inside the Postgres container) and an archive of the app volume, which holds the bots' computer homes. The command writes both into a hidden partial folder, checks the dump with the database's own restore tool and the archive by listing it, and only then renames the folder to today's date under the backups folder. Folders are mode 700 and files 600. A failed backup leaves no partial folder and adds or changes no dated folder. It then keeps the 14 newest dated folders (`--keep N` changes that) and never removes a folder whose name is not a date. It prints one line: where the backup is, how many dump entries, how many dated folders kept.
+
+Rakazo's own backup and restore scripts drive its source-checkout compose file and install as root, so they do not fit the published-images install. That is why the add-on has its own.
+
+The backups sit on the host's own disk, unencrypted, and without the encryption key (see "Install"). An off-site copy is yours to arrange. On the install these steps come from, a backup was 38 to 56 MB.
+
+To run it nightly, take the cron lines from the usage text: run `scripts/rakazo-host` with no arguments and paste the block it prints, with your checkout's path in place of the placeholder. The block holds three lines: the backup nightly, the guard every five minutes (see "Docker restarts"), and the stack at boot, all logging under your user's state folder for Operator OS. A systemd timer running the same command is the alternative.
+
+## Restore drill
+
+A backup you have not restored is a hope. The drill restores one into a scratch stack and tells you what came back:
+
+    scripts/rakazo-host drill ~/backups/rakazo/YYYY-MM-DD
+
+Replace the date with a folder that `backup` wrote. The scratch project is `rakazo-drill`, with its web on port 15173 and its API on 13100, beside the live stack. The drill starts the scratch database, creates the application role as Rakazo's backup guide says for a new stack, restores the dump in one transaction, extracts the volume archive, runs the migrations, and starts only the API and the web. It never starts the supervisor or the worker, so no restored routine runs and your live bot computers are not touched. It prints the user, bot and message counts and the web status. Then, whether it succeeded or failed, it removes the scratch stack, its networks and every scratch volume.
+
+Run one after every upgrade, and again once the account and the bots exist, so the counts are not zero. On the install these steps come from, a drill took about 34 seconds.
+
+To restore over the live stack instead, follow the restoring section of Rakazo's backup guide (self-host-backups.md in the docs folder of Rakazo's repository), its plaintext form, with project `rakazo` and volume `rakazo_appdata`, after a fresh backup, with the worker stopped.
+
+## Upgrade
+
+Upgrade on purpose only. Rakazo's updater profile stays off.
+
+There is a reason to keep up: the phone app tracks the newest release. On the install these steps come from, three releases behind, the app called 22 procedures the server did not have, and each was answered 404.
+
+The order that worked:
+
+1. Read the new release's changelog and Rakazo's upgrading guide (self-host-upgrading.md in the docs folder of Rakazo's repository) at that release.
+2. Take a backup and run a drill of it.
+3. Fetch that release's installer into the stack folder and read what changed in it. Keep the old installer and the old compose file.
+4. If the link is slow, pull the images beforehand.
+5. Set both image tags, then run the installer, which keeps the settings file:
+
+        TAG=vX.Y.Z
+        scripts/rakazo-host set RAKAZO_IMAGE_TAG=$TAG RAKAZO_COMPUTER_IMAGE_TAG=$TAG
+        (cd ~/rakazo && RAKAZO_IMAGE_TAG=$TAG bash install-images.sh)
+
+6. Run a drill on the new release.
+7. Note the new release and its image digests in your own ops notes.
+
+The worker has a 50-minute stop grace so running jobs finish. The bots' computer starts on the new image at its next use; run `scripts/rakazo-host computer` once it is awake.
+
+The way back: set the old tag and run the old installer again. Migrations only go forward, so going back past a migration needs the backup taken before the upgrade. Keep the old compose file, the old installer and the old images until the new release has run for a while.
+
+## Docker restarts
+
+Every long-running container has `restart: unless-stopped`, so with Docker enabled at boot the stack comes back by itself. The start-at-boot cron line also brings back a stack someone stopped by hand.
+
+One fault does not heal by itself. With Docker's `live-restore` on, a Docker restart (an unattended package upgrade, for example) leaves running containers up. A container that bind-mounts the Docker socket keeps the old socket file, which no longer answers. The supervisor is the one Rakazo container that binds the socket. With a dead socket it logs a refused connection on every check, and each time a bot needs its computer the run fails with `computer.provision_failed`. Restarting the supervisor fixes it, and the bots' computer keeps running through that restart. On the install these steps come from, nothing checked for this and it went unnoticed for days.
+
+    scripts/rakazo-host guard
+
+The guard compares the socket the supervisor holds with the host's. When the supervisor is not running, either side cannot be read, or the two match, it does nothing and prints nothing. When they differ it restarts the supervisor and prints one line naming both, at most once an hour. Schedule it every five minutes with the cron block from the usage text (see "Backup").
+
+## Giving the bots your repo
+
+The bots get their own fresh clone of your repository, beside your working checkout and never shared with it, with its hooks wired. Replace the address with your repository's:
+
+    git clone -c core.hooksPath=.githooks https://github.com/you/your-operator-os.git ~/operator-os-bots
+
+A fresh clone holds none of your local-only files (the local key file, the payment details, `personal/`), because none of them is tracked. Look at what is in it before you mount it.
+
+The host user that owns the clone needs the same user id as the computer's user, 1000 on the install these steps come from, so files are writable from both sides.
+
+The mount is one key, `SANDBOX_COMPUTER_MOUNTS`: comma-separated `source:target[:ro|rw]`, with targets only under `/mnt`, `/media` or `/srv`. Mount the clone where the add-on expects it, `/srv/operator-os` unless you set `RAKAZO_REPO_MOUNT`:
+
+    scripts/rakazo-host set SANDBOX_COMPUTER_MOUNTS=$HOME/operator-os-bots:/srv/operator-os:rw
+    scripts/rakazo-host up
+
+The mount is deployment-wide: every bot in every Space on the server sees every mount. A computer takes its mounts when it is made, so an existing computer needs a rebuild from the app (Recover) to see a new one.
+
+Then make the computer ready. Open any bot's computer in the Rakazo app so it is running, and run:
+
+    scripts/rakazo-host computer
+
+It finds the one running computer, and as the computer's own user it checks and sets only what differs:
+
+- a link from the computer's home to the mounts root. Rakazo's file tools, and a command's working directory, resolve every absolute path inside the bot's home, so this link is what lets a bot's file tools reach the clone;
+- a link that puts `scripts/agent-git` from the mounted clone first on the path as `git`;
+- a block in the profile that puts the add-on's Python and then the home's own `bin` folder first on the path, keeping every other line of the profile;
+- a GitHub credential helper and the git setting that names it;
+- a Python environment in the home with the two packages this repository's scripts import beyond the standard library.
+
+It prints one line per item, `already right` or `set`, and changes nothing on a second run. A sleeping computer is left alone with one line saying how to wake it, and more than one running computer is refused. These items live in the computer's home, which survives Reset, Recover and Update. Deleting the computer or the bot removes them; run the step again and it puts them back.
+
+Pushing: make a fine-grained GitHub token for this one repository, with Contents read and write, and store it in Rakazo's Vault as a command variable named `GH_TOKEN`. Rakazo exports it into a bot's shell commands and nowhere else, so the terminal and `docker exec` hold no token. The credential helper answers git from that variable and stores nothing.
+
+The bots pull their clone themselves at the start of a run. The host does not pull it.
+
+Rakazo's file tool writes every file with mode 600. Git ignores that on a plain file, but reads a script's 755 turned 600 as a change, so a bot edits a script through the shell.
+
+A bot computer's memory limit is `RAKAZO_COMPUTER_MEMORY`. A changed limit reaches an existing computer only when it is rebuilt.
+
+## Limits
+
+Say these to yourself before you trust the add-on with more than it does.
+
+- Rakazo has no hook on a tool call, so nothing checks a bot's command before it runs. The `git` wrapper is a floor against mistakes and plain instructions, not a fence: a bot can call the real git by its full path, change its own profile, or edit the wrapper, the hooks or the git settings in its read-write clone.
+- The wrapper applies this repository's own destructive-git check, the one its hooks run. It is no stricter than that.
+- The stop that holds against a forced push to your main branch is a branch rule on GitHub, which is yours to set.
+- The mount is seen by every bot in every Space on the server.
+- A bot computer's network is open unless the host firewall rules are installed, which needs root (the installer's restricted-egress script). Without them a bot's computer can reach the host, the local network and VPN peers.
+- The encryption key is in no backup.
+- The host never runs a script from the bots' clone and never runs git inside it. Its git settings and hooks are the bots' to write, and git executes what they name. Run `scripts/rakazo-host` from your own checkout, and look at the bots' clone only as plain files.
+
+## Removal
+
+1. Remove the three cron lines with `crontab -e`.
+2. Stop the stack and keep its data:
+
+        (cd ~/rakazo && docker compose -p rakazo down)
+
+    Adding `-v` to that command deletes the data too.
+
+3. When you are sure, delete the stack folder, the backups and the bots' clone, and revoke the GitHub token.
+
+## What has been run
+
+The steps on this page come from an install that ran Rakazo v0.13.0 and then v0.16.0. Note your own release and its image digests in your own ops notes; this page pins neither.
+
+This copy of `scripts/rakazo-host` and `scripts/agent-git` was run against a live v0.16.0 server, with a scratch backups folder, reading the live stack and changing nothing in it:
+
+- With no arguments, `scripts/rakazo-host` printed the usage text and exited 1.
+- `backup` ran twice. Each run exited 0 with its one line and 1529 dump entries. After the first, the backups folder and the dated folder were mode 700, both files 600, and no partial folder was left. The backup was about 56 MB on that install.
+- `drill` ran twice, each time of the backup just taken, and exited 0 with the scratch web at HTTP 200. The second run's output, kept whole, counted 1 user, 6 bots and 144 messages; the first run's counts line was not kept. Afterwards no container, volume or network of the scratch project was left.
+- `drill` of an empty folder was refused in one line with exit 1, before any Docker call.
+- `guard` on the healthy stack printed nothing and exited 0. The two sockets matched and the supervisor was not restarted.
+- `computer`, with the bots' computer asleep, printed its asleep line, changed nothing and exited 0.
+- `computer` was then run against a throwaway container made by hand from the v0.16.0 computer image with the image's own command, its user and a scratch repository mounted at `/srv/operator-os`. The first run printed six lines ending `set`, the second the same six ending `already right`. In a login shell there, `git` was the link to `scripts/agent-git`; it refused a forced push, a hard reset, sweep staging and a no-verify commit with the guard's own reasons and exit 1, and passed `git status` and `git log` through. `python3` was the add-on's environment, built with the image's own `uv` and Python, with both packages importable. `git credential fill` for github.com, with a made-up `GH_TOKEN`, got that value back from the helper through the setting the step wrote.
+- After these runs the live stack's services were up as before, and the throwaway container and every scratch folder were removed.
+
+Not run from this copy: the install steps; `set`, `up` and `owner` against a live server, which were exercised by the fixture (`scripts/test-rakazo-host`) only; `guard` with a socket that really differs; `computer` against a computer the supervisor made; a bot's own push with a token from the Vault. A fresh install from this copy has not been run end to end.
