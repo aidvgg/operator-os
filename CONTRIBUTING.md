@@ -9,8 +9,10 @@ Before you open a pull request:
 1. Run `scripts/repo-doctor` from the repo root and get it clean, or explain every line it prints.
    The pre-commit and pre-push hooks run the same checks; wire them once with
    `git config core.hooksPath .githooks`.
-2. If you touched a guard (`.claude/hooks/*.py`), run `scripts/test-git-guard` and add a fixture
-   for the shape you changed.
+2. If you touched a guard (`.claude/hooks/*.py`, the guard library `scripts/lib/agent_guards/`, a
+   guard entry point or a hook wiring file), run the full `scripts/test-git-guard` and add a fixture
+   for the shape you changed. A deny expectation never moves to allow. How the guard decides:
+   `docs/guard.md`.
 3. If you touched routing or a `SKILL.md`, run `scripts/sync-agent-adapters --write` and commit the
    regenerated views with the change. Never hand-edit a generated view.
 4. Keep one owner per state fact. A number, path or rule lives in one file; other files point at

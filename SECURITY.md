@@ -15,7 +15,15 @@ surface is therefore what an AI coding agent can do inside it, and what can leak
   closed. The wrapper scripts load keys in their own process; agents call the scripts.
 - `.claude/hooks/deny-destructive-git.py` denies no-verify commits and pushes, sweep staging, hard
   resets, forced cleans, worktree-discarding checkout, restore and switch forms, branch
-  force-deletes and forced or deleting pushes from agent tool calls.
+  force-deletes and forced or deleting pushes from agent tool calls, Claude Code's Monitor tool
+  included.
+- Both hooks share one library, `scripts/lib/agent_guards/`. Its earlier text checks decide first
+  and keep their refusal texts; a command parser then reads the command as a shell would and can
+  only add refusals, so the same command written another way is still caught. One 7-second
+  deadline covers both, inside the hosts' 10-second hook timeout. An oversized command, a passed
+  deadline, an internal error, a malformed envelope or invalid hook input refuses, and a guard that
+  cannot load refuses every guarded call. Its entry points ignore modules planted beside them and
+  keep bytecode in a private cache. Details: `docs/guard.md`.
 - The pre-push hook resolves what the remote holds with `git ls-remote`, scans every transferred
   commit in a throwaway worktree, and blocks on the first offending sha; a range it cannot fully
   scan is blocked, not sampled.
@@ -32,6 +40,11 @@ surface is therefore what an AI coding agent can do inside it, and what can leak
   It is a floor, not a fence: use filesystem-level permissions where your host offers them (Codex
   has a per-path filesystem permission profile; Claude Code has `permissions.deny`) and read what
   your agent is about to run.
+- The git guard does not resolve aliases defined outside the command, paths held in variables, or
+  an apply whose inputs it cannot trace, and it still refuses some harmless commands, such as a
+  commit message that names a destructive form. The list is in `docs/guard.md`, Limits.
+- Native Windows is untested. Where there is no alarm signal the deadline runs the parser in a
+  child process; use WSL.
 - On Codex, hook trust is separate from project trust and is granted interactively per content
   hash. Until you arm it, Codex runs this repo with neither guard and prints no warning.
 - Nothing here protects a machine that is already compromised, a leaked git remote credential, or

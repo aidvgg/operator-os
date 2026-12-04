@@ -212,8 +212,9 @@ mechanism is specified.
 ## 9. Guardrail fixtures: tests that the checks still fire
 
 **PARTLY BUILT.** This section is the specification and owner of the fixture contract.
-`scripts/test-git-guard` is the first standing member: 412 assertions across both PreToolUse guards
-and all three host wiring files. The repo-doctor manifest and the section 4 quality-command integration
+`scripts/test-git-guard` is the first standing member, across both PreToolUse guards, the guard
+library and all three host wiring files; it prints the number of assertions it ran, and that
+output, not this file, is the count. The repo-doctor manifest and the section 4 quality-command integration
 remain planned.
 
 ### 9.1 Why this exists
@@ -311,7 +312,8 @@ speak.
 
 ### 9.5 Running it, and keeping it honest
 
-- `scripts/test-git-guard` runs manually today. The complete runner belongs inside the section 4
+- `scripts/test-git-guard` runs in CI: its quick tier on every push, the full suite when a change
+  touches the guard (`docs/guard.md`, The suite). The complete runner belongs inside the section 4
   quality command: pre-push and pre-send, never pre-commit.
 - **Success test:** deliberately break one guardrail, by renaming a path it watches or loosening one
   regex, and the next full run goes red and names that check. If it stays green, the suite is

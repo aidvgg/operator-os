@@ -20,8 +20,8 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Run git guard fixtures
-        run: ./scripts/test-git-guard
+      - name: Run git guard fixtures (quick tier; guard-suite.yml runs the full suite)
+        run: ./scripts/test-git-guard --quick
 
       - name: Run repo-doctor
         run: ./scripts/repo-doctor

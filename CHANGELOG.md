@@ -24,6 +24,33 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   settings. Keep your personal files and identity edits when merging. The demo
   tracker stays fictional. See [local outreach setup](SETUP.md#local-outreach-setup).
 
+### Security
+
+- The tool-call guard is now a union. The earlier text checks run first, word for word, and keep
+  their refusal texts; a command parser runs second and refuses the same destructive git command
+  or key-file read written another way (substitutions, variables, quoting, redirects, pathspecs
+  read from files, unusual git options). One 7-second deadline covers both, inside the hosts'
+  10-second hook timeout. An oversized command, a passed deadline, an internal error, a malformed
+  envelope or hook input that is not valid UTF-8 JSON refuses, a rule of the earlier checks that
+  crashes now refuses instead of passing, and a guard that cannot load refuses every guarded call.
+  Where there is no alarm signal the parser runs in a child process killed at the deadline. See
+  [`docs/guard.md`](docs/guard.md).
+- The two hooks, `scripts/agent-guard`, `scripts/agent-mutate` and `scripts/agent-apply-inbox`
+  load the guard by its path, ignore modules planted beside them, and keep bytecode only in
+  `~/.cache/operator-os/pycache`, made 0700.
+- In `.claude/settings.json` the git guard also covers the Monitor tool.
+
+### Changed
+
+- `scripts/agent-guard` gains `--cwd` (default: the caller's folder) and honors `--root` before or
+  after the surface name; surfaces and exit codes are unchanged. `scripts/agent-git` passes the
+  bots' working folder.
+- `scripts/test-git-guard` gains a `--quick` tier, which CI runs on every push; the full suite runs
+  when a change touches the guard library, the hooks, the entry points, the wiring files or the
+  suite. The suite prints the number of assertions it ran, and the docs no longer restate it.
+- `.codex/hooks.json` and `.grok/hooks/guards.json` are unchanged, so Codex hook trust needs no
+  re-arm.
+
 ### Fixed
 
 - Expired reference pages have their own section in the deadline clock. Use
