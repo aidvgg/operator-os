@@ -4,6 +4,11 @@
 No Docker, no network, no real settings file: every docker or curl call lands in a stand-in that records
 its arguments, the account and port variables in its environment and what it read from its input, and
 plays back the output and exit status a test planned for the first call whose words match.
+
+A `docker exec -u rakazo <name> <command...>` call that no plan answers runs its command for real on this
+machine, with HOME set to a temporary folder that plays the bots' computer's home, so the links, files, modes
+and git settings the computer step makes are really made and really tested. The one exception is the Python
+environment's `uv` set step, which needs a network: the stand-in creates a `bin/python` there that exits 0.
 """
 import datetime
 import io
@@ -27,7 +32,7 @@ COMPOSE_NAME = "docker-compose.images.yml"
 SECRET = b"SESSION_SECRET=made-up-fixture-value-41d8"
 PASSWORD = "plain-fixture-password-63"
 STAND_IN = """#!{python}
-import json, os, select, sys
+import json, os, select, subprocess, sys
 data = b""
 if not os.isatty(0) and select.select([0], [], [], 2)[0]:
     data = os.read(0, 1 << 20)
@@ -42,6 +47,17 @@ if os.path.exists(os.environ.get("STAND_IN_PLAN", "")):
     with open(os.environ["STAND_IN_PLAN"]) as fh:
         words = " ".join([prog] + sys.argv[1:])
         answer = next((a for a in json.load(fh) if a["match"] in words), {{}})
+if not answer and prog == "docker" and sys.argv[1:4] == ["exec", "-u", "rakazo"]:
+    command = sys.argv[5:]
+    if "uv venv" in " ".join(command):
+        os.makedirs(os.path.join(command[-1], "bin"), exist_ok=True)
+        python = os.path.join(command[-1], "bin", "python")
+        with open(python, "w") as fh:
+            fh.write("#!/bin/sh\\nexit 0\\n")
+        os.chmod(python, 0o755)
+        sys.exit(0)
+    sys.exit(subprocess.run(command, stdin=subprocess.DEVNULL,
+                            env=dict(os.environ, HOME=os.environ["STAND_IN_HOME"])).returncode)
 if answer.get("out"):
     with open(answer["out"], "rb") as fh:
         sys.stdout.buffer.write(fh.read())
@@ -74,6 +90,9 @@ class RakazoHost(unittest.TestCase):
         self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "HOME": str(self.home),
                     "STAND_IN_LOG": str(self.log), "STAND_IN_PLAN": str(self.dir / "plan.json")}
         self.backups = self.home / "backups" / "rakazo"
+        self.box_home = self.dir / "computer-home"
+        self.box_home.mkdir()
+        self.env["STAND_IN_HOME"] = str(self.box_home)
 
     def answer(self, match, out=b"", exit=0):
         """Make the first stand-in call whose words hold `match` print `out` and exit with `exit`."""
@@ -621,6 +640,160 @@ class RakazoHost(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.assertEqual(list(self.backups.iterdir()), [])
 
+    FIND_COMPUTER = ["ps", "--filter", "name=rakazo-bot-team", "--format", "{{.Names}}"]
+
+    def test_computer_leaves_a_sleeping_computer_alone_and_says_how_to_wake_it(self):
+        self.answer("ps --filter", b"")
+        result = self.host("computer")
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        for words in ("asleep", "nothing", "Rakazo app"):
+            self.assertIn(words, result.stdout)
+        self.assertEqual([c["argv"] for c in self.calls()], [self.FIND_COMPUTER])
+        self.assertEqual(list(self.box_home.iterdir()), [])
+
+    def test_computer_refuses_more_than_one_computer(self):
+        self.answer("ps --filter", b"rakazo-bot-team-a1\nrakazo-bot-team-b2\n")
+        self.assertIn("rakazo-bot-team", self.refused("computer"))
+        self.assertEqual([c["argv"] for c in self.calls()], [self.FIND_COMPUTER])
+        self.assertEqual(list(self.box_home.iterdir()), [])
+
+    HELPER_KEY = "credential.https://github.com.helper"
+
+    def awake(self, name=b"rakazo-bot-team-7c\n"):
+        self.answer("ps --filter", name)
+
+    def box_files(self):
+        """Every path in the computer's home with what it holds or points at, its mode and its change time."""
+        found = {}
+        for path in sorted(self.box_home.rglob("*")):
+            info = os.lstat(path)
+            body = os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None
+            found[str(path.relative_to(self.box_home))] = (body, info.st_mode, info.st_mtime_ns)
+        return found
+
+    def helper_values(self):
+        got = subprocess.run(["git", "config", "--file", str(self.box_home / ".gitconfig"), "--get-all", self.HELPER_KEY],
+                             capture_output=True, text=True)
+        return got.stdout.split("\n")[:-1]
+
+    def test_computer_sets_each_item_on_a_first_run_with_one_line_each(self):
+        self.awake()
+        result = self.host("computer")
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 6, result.stdout)
+        for line, words in zip(lines, ("srv", "git", ".profile", "operator-os-gh-credential", "credential",
+                                       "operator-os-venv")):
+            self.assertIn(words, line)
+            self.assertTrue(line.endswith(": set"), line)
+        home, local_bin = self.box_home, self.box_home / ".local/bin"
+        self.assertEqual(os.readlink(home / "srv"), "/srv")
+        self.assertEqual(os.readlink(local_bin / "git"), "/srv/operator-os/scripts/agent-git")
+        self.assertEqual((home / ".profile").stat().st_mode & 0o777, 0o644)
+        helper = local_bin / "operator-os-gh-credential"
+        self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.helper_values(), ["", str(helper)])
+        self.assertTrue((home / ".local/share/operator-os-venv/bin/python").is_file())
+
+    def test_a_second_computer_run_says_already_right_six_times_and_changes_no_file(self):
+        self.awake()
+        self.host("computer")
+        before = self.box_files()
+        time.sleep(0.05)
+        result = self.host("computer")
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 6, result.stdout)
+        for line in lines:
+            self.assertTrue(line.endswith(": already right"), line)
+        self.assertEqual(self.box_files(), before)
+
+    def test_computer_keeps_foreign_profile_lines_and_ends_with_exactly_one_block(self):
+        foreign = ["# made by the image", "umask 022", "", "export EDITOR=vi"]
+        old_block = ["# Operator OS bots (an earlier run): the add-on's Python first.",
+                     'PATH="$HOME/.local/share/operator-os-venv/bin:$PATH"; export PATH']
+        profile = self.box_home / ".profile"
+        profile.write_text("\n".join(foreign[:2] + old_block + foreign[2:]))
+        self.awake()
+        self.host("computer")
+        lines = profile.read_text().splitlines()
+        self.assertEqual(lines[:4], foreign)
+        self.assertEqual(len(lines), 6, lines)
+        self.assertTrue(lines[4].startswith("# Operator OS"), lines[4])
+        self.assertIn("operator-os-venv", lines[5])
+        self.assertEqual(profile.stat().st_mode & 0o777, 0o644)
+        home = str(self.box_home)
+        read_twice = subprocess.run(["sh", "-c", '. "$HOME/.profile"; . "$HOME/.profile"; printf %s "$PATH"'],
+                                    env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        self.assertEqual(read_twice.stdout, f"{home}/.local/share/operator-os-venv/bin:{home}/.local/bin:/usr/bin:/bin")
+
+    def test_a_computer_step_that_does_not_take_is_refused_by_name(self):
+        self.awake()
+        self.answer("ln -sfn", b"")  # the stand-in skips the link's set step and reports success
+        line = self.refused("computer")
+        self.assertIn(f"link {self.box_home}/srv", line)
+        self.assertFalse((self.box_home / ".profile").exists())
+
+    def test_a_computer_step_that_fails_is_refused_by_name_with_the_tail_of_its_error(self):
+        (self.box_home / ".local").write_text("a file where a folder belongs\n")
+        self.awake()
+        line = self.refused("computer")
+        self.assertIn(".local/bin/git", line)
+        self.assertIn("mkdir", line)
+
+    def test_computer_refuses_a_computer_whose_user_has_no_home(self):
+        self.awake()
+        self.answer('printf %s "$HOME"', b"")
+        self.assertIn("home", self.refused("computer"))
+
+    def test_computer_acts_only_through_docker_ps_and_exec_as_the_computers_user(self):
+        self.awake()
+        self.host("computer")
+        calls = self.calls()
+        self.assertEqual(calls[0]["argv"], self.FIND_COMPUTER)
+        self.assertGreater(len(calls), 7)
+        for call in calls[1:]:
+            self.assertEqual((call["prog"], call["argv"][:4]), ("docker", ["exec", "-u", "rakazo", "rakazo-bot-team-7c"]))
+
+    def test_the_mount_place_and_the_computer_name_follow_their_overrides(self):
+        self.env.update(RAKAZO_REPO_MOUNT="/opt/business/clone", RAKAZO_COMPUTER_NAME="team-box")
+        self.awake(b"team-box-3\n")
+        self.host("computer")
+        calls = self.calls()
+        self.assertEqual(calls[0]["argv"], ["ps", "--filter", "name=team-box", "--format", "{{.Names}}"])
+        self.assertEqual({tuple(c["argv"][:4]) for c in calls[1:]}, {("exec", "-u", "rakazo", "team-box-3")})
+        self.assertEqual(os.readlink(self.box_home / "opt"), "/opt")
+        self.assertFalse((self.box_home / "srv").exists() or (self.box_home / "srv").is_symlink())
+        self.assertEqual(os.readlink(self.box_home / ".local/bin/git"), "/opt/business/clone/scripts/agent-git")
+
+    def test_computer_refuses_a_mount_place_that_is_not_an_absolute_folder(self):
+        for mount in ("srv/operator-os", "/"):
+            with self.subTest(mount=mount):
+                self.env["RAKAZO_REPO_MOUNT"] = mount
+                self.assertIn("RAKAZO_REPO_MOUNT", self.refused("computer"))
+        self.assertEqual(self.calls(), [])
+
+    TOKEN = "made-up-token-for-the-fixture-2b9d"
+
+    def ask_helper(self, *args, token=None):
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.box_home)}
+        if token is not None:
+            env["GH_TOKEN"] = token
+        return subprocess.run([str(self.box_home / ".local/bin/operator-os-gh-credential"), *args],
+                              input="protocol=https\nhost=github.com\n\n", env=env, cwd=str(self.box_home),
+                              capture_output=True, text=True)
+
+    def test_the_credential_helper_answers_a_get_from_the_token_and_stores_nothing(self):
+        self.awake()
+        self.host("computer")
+        before = self.box_files()
+        got = self.ask_helper("get", token=self.TOKEN)
+        self.assertEqual((got.returncode, got.stdout), (0, f"username=x-access-token\npassword={self.TOKEN}\n"))
+        for args, token in ((["get"], None), (["get"], ""), (["store"], self.TOKEN), (["erase"], self.TOKEN),
+                            ([], self.TOKEN)):
+            with self.subTest(args=args, token=token):
+                got = self.ask_helper(*args, token=token)
+                self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""))
+        self.assertEqual(self.box_files(), before)
+
     def test_the_usage_names_every_command_and_the_three_cron_lines(self):
         usage = self.host(expected=1).stderr
         for words in ("rakazo-host backup [--keep N]", "rakazo-host drill <backup-folder>", "rakazo-host guard",
@@ -631,6 +804,12 @@ class RakazoHost(unittest.TestCase):
         self.assertTrue(cron[0].startswith('echo "') and " * * * cd " in cron[0] and "rakazo-host backup" in cron[0])
         self.assertTrue(cron[1].startswith('echo "*/5 * * * * ') and "rakazo-host guard" in cron[1], cron[1])
         self.assertTrue(cron[2].startswith('echo "@reboot ') and "rakazo-host up" in cron[2], cron[2])
+
+    def test_the_usage_names_the_computer_step_and_its_two_overrides(self):
+        usage = self.host(expected=1).stderr
+        for words in ("rakazo-host computer", "RAKAZO_REPO_MOUNT", "/srv/operator-os", "RAKAZO_COMPUTER_NAME",
+                      "rakazo-bot-team"):
+            self.assertIn(words, usage)
 
     def test_no_arguments_prints_the_usage_and_fails(self):
         result = self.host(expected=1)

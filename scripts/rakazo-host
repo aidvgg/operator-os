@@ -8,10 +8,13 @@ usage:
   rakazo-host backup [--keep N]   database dump and app volume into a checked dated folder; keep N (default 14)
   rakazo-host drill <backup-folder>  restore it into a scratch stack, print counts and web status, remove it all
   rakazo-host guard               restart the supervisor if a Docker restart left its socket dead, at most hourly
+  rakazo-host computer            make the bots' running computer ready to work in your mounted clone; rerunnable
 
 environment:
-  RAKAZO_DIR      the stack folder Rakazo's installer wrote (default ~/rakazo)
-  RAKAZO_BACKUPS  the backups folder (default ~/backups/rakazo)
+  RAKAZO_DIR            the stack folder Rakazo's installer wrote (default ~/rakazo)
+  RAKAZO_BACKUPS        the backups folder (default ~/backups/rakazo)
+  RAKAZO_REPO_MOUNT     where your clone is mounted inside the bots' computer (default /srv/operator-os)
+  RAKAZO_COMPUTER_NAME  what the computer's container name starts with (default rakazo-bot-team)
 
 Schedules on a Linux host: the backup nightly at 03:15, the guard every five minutes, the stack at
 boot. Replace /path/to/your/operator-os with your checkout, then:
@@ -47,6 +50,29 @@ BACKUPS = Path(os.environ.get("RAKAZO_BACKUPS") or Path.home() / "backups" / "ra
 BUSYBOX = "busybox:1"
 SUPERVISOR = "rakazo-supervisor-1"
 GUARD_STAMP = Path.home() / ".local/state/operator-os/rakazo-docker-guard.last"
+REPO_MOUNT = os.environ.get("RAKAZO_REPO_MOUNT") or "/srv/operator-os"
+COMPUTER_NAME = os.environ.get("RAKAZO_COMPUTER_NAME") or "rakazo-bot-team"
+# Written into the bots' home. GH_TOKEN is what Rakazo exports from its Vault into a bot's shell commands.
+HELPER = r"""#!/bin/sh
+# Operator OS git credential helper for https://github.com (scripts/rakazo-host computer); stores nothing.
+cat >/dev/null
+[ "${1:-}" = get ] && [ -n "${GH_TOKEN:-}" ] || exit 0
+printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN"
+"""
+PROFILE_BLOCK = """# Operator OS bots (scripts/rakazo-host computer): the add-on's Python, then ~/.local/bin, where git is agent-git.
+case "$PATH:" in "$HOME/.local/share/operator-os-venv/bin:$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/share/operator-os-venv/bin:$HOME/.local/bin:$PATH"; export PATH;; esac
+"""
+OURS = re.compile(r"^# Operator OS bots|operator-os-venv")
+STEPS = {  # kind: (a test that exits 0 when the item is right, its set), each run as `sh -c SCRIPT sh ARGS...`
+    "link": ('[ "$(readlink "$2")" = "$1" ]', 'mkdir -p "${2%/*}" && ln -sfn "$1" "$2"'),
+    "file": ('printf %s "$1" | cmp -s - "$2" && [ -n "$(find "$2" -prune -perm "$3")" ]',
+             'mkdir -p "${2%/*}" && printf %s "$1" > "$2.tmp" && chmod "$3" "$2.tmp" && mv -f "$2.tmp" "$2"'),
+    "git": ('[ "$(/usr/bin/git config --global --get-all "$1")" = "$(printf "\\n%s" "$2")" ]',
+            '/usr/bin/git config --global --unset-all "$1"; /usr/bin/git config --global --add "$1" "" '
+            '&& /usr/bin/git config --global --add "$1" "$2"'),
+    "venv": ('"$1/bin/python" -c "import openpyxl, certifi"',
+             'uv venv -q --allow-existing "$1" && uv pip install -q --python "$1/bin/python" openpyxl certifi'),
+}
 ALLOWED = {"RAKAZO_IMAGE_TAG", "RAKAZO_COMPUTER_IMAGE_TAG", "WEB_ORIGIN", "BETTER_AUTH_URL", "API_URL", "RAKAZO_HOST",
            "RAKAZO_ALLOWED_HOSTS", "RAKAZO_WEB_BIND", "RAKAZO_WEB_PORT", "RAKAZO_API_PORT", "SIGNUPS_ENABLED",
            "SANDBOX_COMPUTER_EGRESS", "CONTENT_ENCRYPTION", "RAKAZO_COMPUTER_MEMORY", "RAKAZO_COMPUTER_CPUS",
@@ -271,7 +297,49 @@ def guard(args):
     run("restart the supervisor", ["docker", "restart", SUPERVISOR], stdout=subprocess.DEVNULL)
 
 
-COMMANDS = {"set": set_keys, "up": up, "owner": owner, "backup": backup, "drill": drill, "guard": guard}
+def computer(args):
+    if args:
+        usage()
+    top = "/" + REPO_MOUNT.strip("/").split("/")[0]  # tools that resolve paths inside the home reach the clone
+    if not REPO_MOUNT.startswith("/") or top == "/":
+        fail(f"refused: RAKAZO_REPO_MOUNT must be an absolute folder below /, not {REPO_MOUNT!r}")
+    names = run("find the bots' computer", ["docker", "ps", "--filter", f"name={COMPUTER_NAME}", "--format",
+                                            "{{.Names}}"], capture_output=True, text=True).stdout.split()
+    if not names:
+        print("the bots' computer is asleep, nothing changed: open any bot's computer in the Rakazo app to start it, "
+              "then run this again")
+        return
+    if len(names) > 1:
+        fail(f"refused: {len(names)} running computers named {COMPUTER_NAME}, expected one")
+    box = ["docker", "exec", "-u", "rakazo", names[0]]  # as the computer's own user, never another docker command
+    home = run("ask the computer for its home", box + ["sh", "-c", 'printf %s "$HOME"'], capture_output=True,
+               text=True).stdout.strip()
+    if not home:
+        fail("refused: the computer's rakazo user has no home folder")
+    profile = run("read the profile", box + ["sh", "-c", '[ ! -e "$1" ] || cat "$1"', "sh", home + "/.profile"],
+                  capture_output=True, text=True).stdout
+    kept = "".join(line + "\n" for line in profile.splitlines() if not OURS.search(line))
+    helper, venv = home + "/.local/bin/operator-os-gh-credential", home + "/.local/share/operator-os-venv"
+    items = [(f"link {home}{top} -> {top}", "link", (top, home + top)),
+             (f"link {home}/.local/bin/git -> agent-git", "link",
+              (REPO_MOUNT.rstrip("/") + "/scripts/agent-git", home + "/.local/bin/git")),
+             (f"{home}/.profile", "file", (kept + PROFILE_BLOCK, home + "/.profile", "644")),
+             (helper, "file", (HELPER, helper, "755")),
+             ("git credential helper for github.com", "git", ("credential.https://github.com.helper", helper)),
+             (f"Python environment {venv}", "venv", (venv,))]
+    for label, kind, values in items:
+        test, fix = (box + ["sh", "-c", script, "sh"] + list(values) for script in STEPS[kind])
+        if run(label, test, check=False, capture_output=True).returncode == 0:
+            print(f"{label}: already right")
+            continue
+        done = run(label, fix, check=False, capture_output=True, text=True)
+        if done.returncode != 0 or run(label, test, check=False, capture_output=True).returncode != 0:
+            fail(f"{label}: could not set it. {' '.join(done.stderr.split())[-300:]}")
+        print(f"{label}: set")
+
+
+COMMANDS = {"set": set_keys, "up": up, "owner": owner, "backup": backup, "drill": drill, "guard": guard,
+            "computer": computer}
 
 
 def main(argv):

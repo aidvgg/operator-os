@@ -76,6 +76,9 @@ jobs:
       - name: Run Rakazo host fixtures
         run: ./scripts/test-rakazo-host
 
+      - name: Run Rakazo guarded git fixtures
+        run: ./scripts/test-agent-git
+
       - name: Run run-coding-session script tests
         run: python3 -m unittest discover -s skills/run-coding-session/scripts -p 'test_*.py'
 
