@@ -277,6 +277,7 @@ The scripts as they are in this copy were run once, end to end, against a live v
 - `backup` exited 0 with its one line. The backups folder and the dated folder were mode 700, both files 600, and no partial folder was left. The archive passed gzip's own integrity test.
 - A second `backup` the same day, with `--keep 1` and a folder named for a later date present, exited 0. Today's folder stayed and held the newer dump, and the later-dated folder was the one pruned.
 - `drill` of today's backup printed the counts line and the scratch web at HTTP 200, and exited 0. Afterwards no container, volume or network of the scratch project was left.
+- A second `drill` of the same backup was sent SIGTERM while it was removing its scratch stack, with scratch containers still running. The removal ran to its end, the drill exited 0 with its two result lines, and no container, volume or network of the scratch project was left.
 - `drill` of an empty folder was refused in one line with exit 1.
 - After the drill the live stack's services were up as before.
 - `guard` on the healthy stack printed nothing and exited 0. The two sockets matched and the supervisor was not restarted.
@@ -286,6 +287,7 @@ Then `computer` was run against a throwaway container made by hand from the v0.1
 
 - Pointed at a mount place that does not exist, `computer` was refused by name at the `git` link, with exit 1.
 - With the real mount it set the remaining items, and a second run printed six lines ending `already right`.
+- With `scripts/agent-git` in the mounted repository set to mode 600, a login shell found the real git (`/usr/bin/git`) and not the link, and `computer` was refused by name at the `git` link with exit 1. With mode 755 back, a run printed six lines ending `already right`.
 - The profile afterwards held the user's two lines, then the one marked block.
 - In a login shell in the mounted repository, `git` was the link to `scripts/agent-git`. `git status` and `git log` passed.
 - A forced push, a hard reset, sweep staging, a no-verify commit and a worktree restore with `--staged` hidden inside an argument were each refused with the check's own reason and exit 1.
@@ -294,4 +296,4 @@ Then `computer` was run against a throwaway container made by hand from the v0.1
 - `git credential fill` for github.com, with a made-up `GH_TOKEN`, got that value back from the helper. The helper called with two arguments printed nothing.
 - Afterwards the throwaway container and the scratch folder were removed, the host held no dangling volume, and the live services were up as before.
 
-Not run from this copy: the install steps; `set` beyond its usage, `up` and `owner` against a live server, which were exercised by the fixture (`scripts/test-rakazo-host`) only; `guard` with a socket that really differs; a `drill` stopped by a signal; `computer` against a computer the supervisor made; a bot's own push with a token from the Vault; the removal steps. A fresh install from this copy has not been run end to end.
+Not run from this copy: the install steps; `set` beyond its usage, `up` and `owner` against a live server, which were exercised by the fixture (`scripts/test-rakazo-host`) only; `guard` with a socket that really differs; a `drill` stopped during one of its steps, and a stop by SIGHUP; `computer` against a computer the supervisor made; a bot's own push with a token from the Vault; the removal steps. A fresh install from this copy has not been run end to end.
