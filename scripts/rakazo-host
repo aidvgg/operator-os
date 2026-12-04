@@ -222,18 +222,20 @@ def backup(args):
     BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
     dest = BACKUPS / datetime.date.today().isoformat()
     work = Path(tempfile.mkdtemp(prefix=f".{dest.name}.partial-", dir=BACKUPS))  # this run's own, 0700
-    new, earlier = work / "new", work / "earlier"
+    new, aside = work / "new", work.with_name(work.name + ".earlier")  # aside: never in work, never a date
     try:
         new.mkdir(mode=0o700)
         entries = dump_and_check(new, prefix)
         if dest.exists():  # an earlier backup of the same day is swapped out only once the new one is in place
-            dest.rename(earlier)
+            dest.rename(aside)
         try:
             new.rename(dest)
         except OSError:
-            if earlier.exists():
-                earlier.rename(dest)
+            if aside.exists():
+                aside.rename(dest)  # if this fails too, the earlier backup stays aside and nothing removes it
+            new.chmod(0o700)  # a folder that could not move may lack write permission; it still goes
             raise
+        shutil.rmtree(aside, ignore_errors=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     # Today's folder counts as one kept, whatever dates the others carry; a link is never a dated folder.
