@@ -68,7 +68,7 @@ case "$PATH:" in "$HOME/.local/share/operator-os-venv/bin:$HOME/.local/bin:"*) ;
 # <<< Operator OS bots (scripts/rakazo-host computer)
 """
 STEPS = {  # kind: (a test that exits 0 when the item is right, its set), each run as `sh -c SCRIPT sh ARGS...`
-    "link": ('[ "$(readlink "$2")" = "$1" ] && [ -e "$2" ]',  # right only when it leads somewhere in the computer
+    "link": ('[ "$(readlink "$2")" = "$1" ] && [ -x "$2" ]',  # right only when what it leads to can be run or entered
              '[ -L "$2" ] || [ ! -e "$2" ] || { echo "$2 is there and is not a link" >&2; exit 1; }; mkdir -p "${2%/*}" && ln -sfn "$1" "$2"'),
     "file": ('printf %s "$1" | cmp -s - "$2" && [ -n "$(find "$2" -prune -perm "$3")" ]',
              'mkdir -p "${2%/*}" && t=$(mktemp "$2.XXXXXX") && { printf %s "$1" > "$t" && chmod "$3" "$t" && mv -f "$t" "$2" '
@@ -132,7 +132,8 @@ def set_keys(pairs):
         updates[key] = f"{key}={value}".encode()
     if not SETTINGS.is_file():
         fail(f"{SETTINGS} is missing: run Rakazo's installer in prepare-only mode first, then set keys before the install")
-    lines = SETTINGS.read_bytes().splitlines(True)  # bytes break only on real line ends; other lines stay as they are
+    real = Path(os.path.realpath(SETTINGS))  # a linked settings file is changed where the link leads
+    lines = real.read_bytes().splitlines(True)  # bytes break only on real line ends; other lines stay as they are
     for key, new in updates.items():
         found = [i for i, line in enumerate(lines) if re.match(rb"\s*(export\s+)?" + key.encode() + rb"\s*=", line)]
         if [lines[i].rstrip(b"\r\n") for i in found] == [new]:
@@ -146,12 +147,12 @@ def set_keys(pairs):
             if lines and not lines[-1].endswith(b"\n"):
                 lines[-1] += b"\n"
             lines.append(new + b"\n")
-    fd, tmp = tempfile.mkstemp(dir=SETTINGS.parent, prefix=".settings-")
+    fd, tmp = tempfile.mkstemp(dir=real.parent, prefix=".settings-")
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(b"".join(lines))
         os.chmod(tmp, 0o600)
-        os.replace(tmp, SETTINGS)
+        os.replace(tmp, real)
     except BaseException:  # no copy of the settings stays behind
         os.unlink(tmp)
         raise
@@ -228,15 +229,14 @@ def backup(args):
         entries = dump_and_check(new, prefix)
         if dest.exists():  # an earlier backup of the same day is swapped out only once the new one is in place
             dest.rename(aside)
-        try:
-            new.rename(dest)
-        except OSError:
-            if aside.exists():
-                aside.rename(dest)  # if this fails too, the earlier backup stays aside and nothing removes it
+        new.rename(dest)
+    finally:  # on a failure and on a stop alike
+        if dest.exists():
+            shutil.rmtree(aside, ignore_errors=True)  # today's folder is there, so the earlier one may go
+        elif aside.exists():
+            aside.rename(dest)  # the earlier backup goes back; if this fails too it stays aside and nothing removes it
+        if new.exists():
             new.chmod(0o700)  # a folder that could not move may lack write permission; it still goes
-            raise
-        shutil.rmtree(aside, ignore_errors=True)
-    finally:
         shutil.rmtree(work, ignore_errors=True)
     # Today's folder counts as one kept, whatever dates the others carry; a link is never a dated folder.
     dated = sorted(p for p in BACKUPS.iterdir() if p.is_dir() and not p.is_symlink() and is_date(p.name) and p != dest)
@@ -281,9 +281,13 @@ def drill(args):
     ]
     first = None
     try:
-        for step, cmd, feed in steps:
-            with open(src / feed if feed else os.devnull, "rb") as stdin:
-                run(step, cmd, env=env, stdin=stdin)
+        try:
+            for step, cmd, feed in steps:
+                with open(src / feed if feed else os.devnull, "rb") as stdin:
+                    run(step, cmd, env=env, stdin=stdin)
+        finally:  # from here a stop is ignored: what is left is the cleanup, and it runs to its end
+            for stop in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(stop, signal.SIG_IGN)
     except BaseException as error:  # whatever happened, the scratch stack and its volumes go
         first = error
     # `docker run -v` made the app volume, so compose's down -v leaves it behind.
