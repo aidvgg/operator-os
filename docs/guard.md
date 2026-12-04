@@ -135,9 +135,9 @@ call. Codex arms its hooks only after interactive hook trust, per content hash o
 ./scripts/test-git-guard
 ```
 
-- `--quick` touches every surface and every family of cases at least once and takes about a
+- `--quick` touches every surface and every family of cases at least once and takes under a
   minute. Run it while you work.
-- With no option it runs the full suite, about 15 minutes: the earlier checks, the parser's own
+- With no option it runs the full suite, about 5 minutes: the earlier checks, the parser's own
   refusals case by case, behavioral cases against a real git binary, the add-only property (no
   input the earlier checks refuse is allowed), the fail-closed, size, deadline and timing cases,
   the startup hardening, and the three wiring files. Run it before you open a pull request that
