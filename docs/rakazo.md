@@ -50,7 +50,7 @@ Do these steps in this order. Each one depends on the one before.
 
         (cd ~/rakazo && RAKAZO_IMAGE_TAG=$TAG bash install-images.sh --prepare-only)
 
-5. Set the keys before the first start. The settings file holds the generated secrets, so never open it, print it or copy it into a chat. Change it only with `scripts/rakazo-host set`, which changes only the keys it lists, prints key names and never a value, keeps every other line as it was, and refuses a value with a line break, a quote or a hash mark. Replace the address with the one your apps will use (see "Reaching it from your devices"); all three address keys take the same address, and `RAKAZO_HOST` takes its host name:
+5. Set the keys before the first start. The settings file holds the generated secrets, so never open it, print it or copy it into a chat. Change it only with `scripts/rakazo-host set`, which changes only the keys it lists, prints key names and never a value, keeps every other line as it was, and refuses a value that holds a line break or any other control character, a quote, a hash mark, a dollar sign or a backslash. Replace the address with the one your apps will use (see "Reaching it from your devices"); all three address keys take the same address, and `RAKAZO_HOST` takes its host name:
 
         ADDR=https://rakazo.example.com
         scripts/rakazo-host set RAKAZO_IMAGE_TAG=$TAG RAKAZO_COMPUTER_IMAGE_TAG=$TAG \
@@ -69,7 +69,7 @@ From then on, a changed key reaches the containers on the next `scripts/rakazo-h
 
     scripts/rakazo-host up
 
-Keep a copy of the settings file somewhere safe, by hand. The `ENCRYPTION_KEY` in it has no copy anywhere else: losing the file strands stored credentials and encrypted content, and the backups do not hold it.
+Keep a copy of the settings file somewhere safe, by hand. It is the one hidden file the installer writes in the stack folder; `ls -a ~/rakazo` shows it. The `ENCRYPTION_KEY` in it has no copy anywhere else: losing the file strands stored credentials and encrypted content, and the backups do not hold it.
 
 ## First account
 
@@ -101,7 +101,7 @@ To move to a new address, set `WEB_ORIGIN`, `BETTER_AUTH_URL`, `API_URL` and `RA
 
     scripts/rakazo-host backup
 
-A backup is two files: the database dump (`pg_dump` custom format, run inside the Postgres container) and an archive of the app volume, which holds the bots' computer homes. The command writes both into a hidden partial folder, checks the dump with the database's own restore tool and the archive by listing it, and only then renames the folder to today's date under the backups folder. Folders are mode 700 and files 600. A failed backup leaves no partial folder and adds or changes no dated folder. It then keeps the 14 newest dated folders (`--keep N` changes that) and never removes a folder whose name is not a date. It prints one line: where the backup is, how many dump entries, how many dated folders kept.
+A backup is two files: the database dump (`pg_dump` custom format, run inside the Postgres container) and an archive of the app volume, which holds the bots' computer homes. The command checks that the app volume exists before it archives it. It writes both files into a hidden partial folder, checks the dump with the database's own restore tool and the archive by listing it, and only then renames the folder to today's date under the backups folder. Folders are mode 700 and files 600. A failed backup leaves no partial folder and adds or changes no dated folder. It then keeps the 14 newest dated folders (`--keep N` changes that). Today's backup is never the one pruned, and a folder whose name is not a date is never removed. It prints one line: where the backup is, how many dump entries, how many dated folders kept.
 
 Rakazo's own backup and restore scripts drive its source-checkout compose file and install as root, so they do not fit the published-images install. That is why the add-on has its own.
 
@@ -111,7 +111,7 @@ To run it nightly, take the cron lines from the usage text: run `scripts/rakazo-
 
 ## Restore drill
 
-A backup you have not restored is a hope. The drill restores one into a scratch stack and tells you what came back:
+The drill restores a backup into a scratch stack beside the live one, tells you what came back, and then removes the scratch stack:
 
     scripts/rakazo-host drill ~/backups/rakazo/YYYY-MM-DD
 
@@ -131,7 +131,12 @@ The order that worked:
 
 1. Read the new release's changelog and Rakazo's upgrading guide (self-host-upgrading.md in the docs folder of Rakazo's repository) at that release.
 2. Take a backup and run a drill of it.
-3. Fetch that release's installer into the stack folder and read what changed in it. Keep the old installer and the old compose file.
+3. Copy the old installer and the old compose file aside first, with the old tag as a suffix, so the new installer does not overwrite them. Replace the placeholder with the tag you run now:
+
+        OLD=vA.B.C
+        (cd ~/rakazo && cp install-images.sh install-images.sh.$OLD && cp docker-compose.images.yml docker-compose.images.yml.$OLD)
+
+    Then fetch the new release's installer into the stack folder and read what changed in it.
 4. If the link is slow, pull the images beforehand.
 5. Set both image tags, then run the installer, which keeps the settings file:
 
@@ -154,7 +159,7 @@ One fault does not heal by itself. With Docker's `live-restore` on, a Docker res
 
     scripts/rakazo-host guard
 
-The guard compares the socket the supervisor holds with the host's. When the supervisor is not running, either side cannot be read, or the two match, it does nothing and prints nothing. When they differ it restarts the supervisor and prints one line naming both, at most once an hour. Schedule it every five minutes with the cron block from the usage text (see "Backup").
+The guard compares the socket the supervisor holds with the host's. When the supervisor is not running, either side cannot be read, or the two match, it does nothing and prints nothing. When they differ it restarts the supervisor and prints one line naming both, at most once an hour. It reads the host's socket at /var/run/docker.sock, or at the path in `DOCKER_HOST` when that is a unix address, so with rootless Docker the cron line needs `DOCKER_HOST` set; and its docker calls give up after 60 seconds. Schedule it every five minutes with the cron block from the usage text (see "Backup").
 
 ## Giving the bots your repo
 
@@ -182,10 +187,11 @@ It finds the one running computer, and as the computer's own user it checks and 
 - a link from the computer's home to the mounts root. Rakazo's file tools, and a command's working directory, resolve every absolute path inside the bot's home, so this link is what lets a bot's file tools reach the clone;
 - a link that puts `scripts/agent-git` from the mounted clone first on the path as `git`;
 - a block in the profile that puts the add-on's Python and then the home's own `bin` folder first on the path, keeping every other line of the profile;
-- a GitHub credential helper and the git setting that names it;
+- a GitHub credential helper;
+- the git setting that names that helper;
 - a Python environment in the home with the two packages this repository's scripts import beyond the standard library.
 
-It prints one line per item, `already right` or `set`, and changes nothing on a second run. A sleeping computer is left alone with one line saying how to wake it, and more than one running computer is refused. These items live in the computer's home, which survives Reset, Recover and Update. Deleting the computer or the bot removes them; run the step again and it puts them back.
+It prints one line for each of these six items, `already right` or `set`, and changes nothing on a second run. When something that is not a link already sits where one of its links belongs, it leaves that alone and refuses instead. A sleeping computer is left alone with one line saying how to wake it, and more than one running computer is refused. These items live in the computer's home, which survives Reset, Recover and Update. Deleting the computer or the bot removes them; run the step again and it puts them back.
 
 Pushing: make a fine-grained GitHub token for this one repository, with Contents read and write, and store it in Rakazo's Vault as a command variable named `GH_TOKEN`. Rakazo exports it into a bot's shell commands and nowhere else, so the terminal and `docker exec` hold no token. The credential helper answers git from that variable and stores nothing.
 
@@ -200,7 +206,7 @@ A bot computer's memory limit is `RAKAZO_COMPUTER_MEMORY`. A changed limit reach
 Say these to yourself before you trust the add-on with more than it does.
 
 - Rakazo has no hook on a tool call, so nothing checks a bot's command before it runs. The `git` wrapper is a floor against mistakes and plain instructions, not a fence: a bot can call the real git by its full path, change its own profile, or edit the wrapper, the hooks or the git settings in its read-write clone.
-- The wrapper applies this repository's own destructive-git check, the one its hooks run. It is no stricter than that.
+- The wrapper refuses exactly what this repository's destructive-git check refuses for the same command typed in a shell. The check reads words, not meaning, so it also refuses an ordinary command that merely names a destructive form, such as a commit message or a file path holding such a word; reword the command and run it again. The check matches the usual spellings, so an unusual spelling of a destructive command can get past it.
 - The stop that holds against a forced push to your main branch is a branch rule on GitHub, which is yours to set.
 - The mount is seen by every bot in every Space on the server.
 - A bot computer's network is open unless the host firewall rules are installed, which needs root (the installer's restricted-egress script). Without them a bot's computer can reach the host, the local network and VPN peers.
