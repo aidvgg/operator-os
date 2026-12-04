@@ -5,27 +5,48 @@ usage:
   rakazo-host set KEY=VALUE ...   change named non-secret keys in the settings file; prints key names only
   rakazo-host up                  start the stack and wait until it is healthy (at most ten minutes)
   rakazo-host owner               at a terminal: create the first account through hidden prompts
+  rakazo-host backup [--keep N]   database dump and app volume into a checked dated folder; keep N (default 14)
+  rakazo-host drill <backup-folder>  restore it into a scratch stack, print counts and web status, remove it all
+  rakazo-host guard               restart the supervisor if a Docker restart left its socket dead, at most hourly
 
 environment:
   RAKAZO_DIR      the stack folder Rakazo's installer wrote (default ~/rakazo)
   RAKAZO_BACKUPS  the backups folder (default ~/backups/rakazo)
 
+Schedules on a Linux host: the backup nightly at 03:15, the guard every five minutes, the stack at
+boot. Replace /path/to/your/operator-os with your checkout, then:
+
+     R=/path/to/your/operator-os
+     mkdir -p ~/.local/state/operator-os
+     ( crontab -l 2>/dev/null
+       echo "15 3 * * * cd $R && python3 scripts/rakazo-host backup >> $HOME/.local/state/operator-os/rakazo-host.log 2>&1"
+       echo "*/5 * * * * cd $R && python3 scripts/rakazo-host guard >> $HOME/.local/state/operator-os/rakazo-host.log 2>&1"
+       echo "@reboot sleep 60 && cd $R && python3 scripts/rakazo-host up >> $HOME/.local/state/operator-os/rakazo-host.log 2>&1" ) | crontab -
+
 The settings file holds generated secrets: this command never prints or copies it and changes only
 the keys it lists. The account password reaches Rakazo's bootstrap through the environment, never
 an argument, and is written to no file.
 """
+import datetime
 import getpass
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
+import zlib
 from pathlib import Path
 
 RAKAZO_DIR = Path(os.environ.get("RAKAZO_DIR") or Path.home() / "rakazo")
 SETTINGS = RAKAZO_DIR / ".env"
 COMPOSE_FILE = RAKAZO_DIR / "docker-compose.images.yml"
+BACKUPS = Path(os.environ.get("RAKAZO_BACKUPS") or Path.home() / "backups" / "rakazo")
+BUSYBOX = "busybox:1"
+SUPERVISOR = "rakazo-supervisor-1"
+GUARD_STAMP = Path.home() / ".local/state/operator-os/rakazo-docker-guard.last"
 ALLOWED = {"RAKAZO_IMAGE_TAG", "RAKAZO_COMPUTER_IMAGE_TAG", "WEB_ORIGIN", "BETTER_AUTH_URL", "API_URL", "RAKAZO_HOST",
            "RAKAZO_ALLOWED_HOSTS", "RAKAZO_WEB_BIND", "RAKAZO_WEB_PORT", "RAKAZO_API_PORT", "SIGNUPS_ENABLED",
            "SANDBOX_COMPUTER_EGRESS", "CONTENT_ENCRYPTION", "RAKAZO_COMPUTER_MEMORY", "RAKAZO_COMPUTER_CPUS",
@@ -40,13 +61,13 @@ def fail(message):
     sys.exit(f"rakazo-host: {message}")
 
 
-def run(step, cmd, **kw):
+def run(step, cmd, check=True, **kw):
     kw.setdefault("stdin", subprocess.DEVNULL)  # children read input only when fed it on purpose
     try:
         done = subprocess.run(cmd, **kw)
     except OSError as error:
         fail(f"{step}: cannot run {cmd[0]}: {error.strerror}")
-    if done.returncode != 0:
+    if check and done.returncode != 0:
         fail(f"{step} failed with exit status {done.returncode}")
     return done
 
@@ -121,7 +142,136 @@ def owner(args):
     print("account created; sign in with it in the Rakazo app")
 
 
-COMMANDS = {"set": set_keys, "up": up, "owner": owner}
+def is_date(name):
+    try:
+        return datetime.date.fromisoformat(name).isoformat() == name
+    except ValueError:
+        return False
+
+
+def dump_and_check(folder, prefix):
+    dump, archive = folder / "rakazo.dump", folder / "appdata.tgz"
+    with open(dump, "wb") as out:
+        run("dump the database", prefix + ["exec", "-T", "postgres", "sh", "-c",
+                                           'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"'], stdout=out)
+    with open(archive, "wb") as out:
+        run("archive the app volume", ["docker", "run", "--rm", "--network", "none", "-v", "rakazo_appdata:/data:ro",
+                                       BUSYBOX, "tar", "czf", "-", "-C", "/", "data"], stdout=out)
+    with open(dump, "rb") as src:
+        listed = run("check the dump", prefix + ["exec", "-T", "postgres", "pg_restore", "--list"], stdin=src,
+                     stdout=subprocess.PIPE)
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.getmembers()
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
+        fail(f"check the app volume archive: it cannot be listed ({error})")
+    for path in (dump, archive):
+        path.chmod(0o600)
+    return len(listed.stdout.splitlines())
+
+
+def backup(args):
+    keep = "14"
+    if args:
+        keep = args[1] if len(args) == 2 and args[0] == "--keep" else ""
+    if not re.fullmatch(r"[0-9]+", keep) or int(keep) < 1:
+        fail("backup takes only --keep N, with N a whole number of at least 1")
+    keep = int(keep)
+    prefix = compose_cmd()
+    BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    dest = BACKUPS / datetime.date.today().isoformat()
+    partial = BACKUPS / f".{dest.name}.partial"
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(mode=0o700)
+    try:
+        entries = dump_and_check(partial, prefix)
+        if dest.exists():  # an earlier complete backup of the same day is replaced only now
+            shutil.rmtree(dest)
+        partial.rename(dest)
+    finally:
+        shutil.rmtree(partial, ignore_errors=True)
+    dated = sorted(p for p in BACKUPS.iterdir() if p.is_dir() and is_date(p.name))
+    for old in dated[:-keep]:
+        shutil.rmtree(old)
+    print(f"backup in {dest}: {entries} dump entries, {len(dated[-keep:])} dated folders kept")
+
+
+def drill(args):
+    if len(args) != 1:
+        usage()
+    src = Path(args[0])
+    for name in ("rakazo.dump", "appdata.tgz"):
+        if not (src / name).is_file():
+            fail(f"{src} holds no {name}: give a folder that backup wrote")
+    scratch = compose_cmd("rakazo-drill")
+    sh = scratch + ["exec", "-T", "postgres", "sh", "-c"]
+    env = dict(os.environ, RAKAZO_WEB_PORT="15173", RAKAZO_API_PORT="13100")
+    web = "http://127.0.0.1:15173/"
+    steps = [  # no supervisor and no worker: a restored routine must not run and live computers stay untouched
+        ("start the scratch database", scratch + ["up", "-d", "--wait", "--pull", "never", "postgres"], None),
+        ("create the application role", sh + ['psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE ROLE rakazo_app '
+                                              'NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"'], None),
+        ("restore the dump", sh + ['pg_restore --no-owner --exit-on-error --single-transaction -U "$POSTGRES_USER" '
+                                   '-d "$POSTGRES_DB"'], "rakazo.dump"),
+        ("restore the app volume", ["docker", "run", "--rm", "-i", "--network", "none", "-v",
+                                    "rakazo-drill_appdata:/data", BUSYBOX, "tar", "xzf", "-", "-C", "/"], "appdata.tgz"),
+        ("run the migrations", scratch + ["run", "--rm", "--no-deps", "--pull", "never", "migrate"], None),
+        ("start the scratch api and web", scratch + ["up", "-d", "--no-deps", "--wait", "--pull", "never", "api", "web"],
+         None),
+        ("count users, bots and messages", sh + [
+            'psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT (SELECT count(*) FROM \\"user\\") || \' users, \' '
+            "|| (SELECT count(*) FROM bots) || ' bots, ' || (SELECT count(*) FROM messages) || ' messages'\""], None),
+        # The web container has no health check, so curl retries while it comes up.
+        ("check the scratch web", ["curl", "-fsS", "--retry", "30", "--retry-all-errors", "--retry-delay", "2", "-o",
+                                   "/dev/null", "-w", f"drill web {web} HTTP %{{http_code}}\\n", web], None),
+    ]
+    first = None
+    try:
+        for step, cmd, feed in steps:
+            with open(src / feed if feed else os.devnull, "rb") as stdin:
+                run(step, cmd, env=env, stdin=stdin)
+    except BaseException as error:  # whatever happened, the scratch stack and its volumes go
+        first = error
+    # `docker run -v` made the app volume, so compose's down -v leaves it behind.
+    for step, cmd in (("remove the scratch stack", scratch + ["down", "-v", "--remove-orphans"]),
+                      ("remove the scratch app volume", ["docker", "volume", "rm", "-f", "rakazo-drill_appdata"])):
+        try:
+            run(step, cmd, env=env)
+        except SystemExit as error:
+            first = first or error
+    if first:
+        raise first
+
+
+def guard(args):
+    if args:
+        usage()
+    quiet = {"check": False, "capture_output": True, "text": True}
+    running = run("ask docker about the supervisor", ["docker", "inspect", "-f", "{{.State.Running}}", SUPERVISOR],
+                  **quiet)
+    if running.stdout.strip() != "true":
+        return
+    docker_host = os.environ.get("DOCKER_HOST", "")
+    socket = docker_host[len("unix://"):] if docker_host.startswith("unix://") else "/var/run/docker.sock"
+    try:
+        host = str(os.stat(socket).st_ino)
+    except OSError:
+        return
+    inside = run("read the supervisor's socket", ["docker", "exec", SUPERVISOR, "sh", "-c", "ls -id /var/run/docker.sock"],
+                 **quiet)
+    fields = inside.stdout.split()
+    if inside.returncode != 0 or not fields or fields[0] == host:
+        return
+    if GUARD_STAMP.exists() and time.time() - GUARD_STAMP.stat().st_mtime < 3600:
+        print(f"docker socket differs, but {SUPERVISOR} was restarted within the hour: left alone")
+        return
+    print(f"docker socket differs ({fields[0]} in {SUPERVISOR}, {host} on the host): restarting {SUPERVISOR}")
+    GUARD_STAMP.parent.mkdir(parents=True, exist_ok=True)
+    GUARD_STAMP.touch()
+    run("restart the supervisor", ["docker", "restart", SUPERVISOR], stdout=subprocess.DEVNULL)
+
+
+COMMANDS = {"set": set_keys, "up": up, "owner": owner, "backup": backup, "drill": drill, "guard": guard}
 
 
 def main(argv):
@@ -131,6 +281,8 @@ def main(argv):
         COMMANDS[argv[0]](argv[1:])
     except (EOFError, KeyboardInterrupt):
         fail(f"{argv[0]} stopped before it finished")
+    except OSError as error:  # a file or folder that cannot be read or written
+        fail(f"{argv[0]}: {error}")
 
 
 if __name__ == "__main__":
