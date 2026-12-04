@@ -49,9 +49,9 @@ Do these steps in this order. Each one depends on the one before.
 
         curl -fsSL -o ~/rakazo/install-images.sh https://raw.githubusercontent.com/elie222/rakazo/$TAG/infra/compose/install-images.sh
 
-    That is where the installer sat at v0.16.0; a later release may move it, and then you find it in Rakazo's repository at your tag. Read it whole before you run it. As read at v0.13.0, it downloads the published-images compose file and an example settings file into its own folder, writes the settings file there with generated secrets (mode 600), pulls the images and starts them. Its one step outside the folder is a restricted-egress firewall script run with sudo, which it skips when `SANDBOX_COMPUTER_EGRESS` is already set before it runs. As read at v0.16.0, it also installs Docker when Docker is missing and it runs as root, and it prunes the images it replaced. Your release may differ; that is why you read it.
+    That is where the installer sat at v0.16.0; a later release may move it, and then you find it in Rakazo's repository at your tag. Read it whole before you run it. As read at v0.13.0, it downloads the published-images compose file and an example settings file into its own folder, writes the settings file there with generated secrets (mode 600), pulls the images and starts them. Its one step outside the folder is a restricted-egress firewall script run with sudo, which it skips when `SANDBOX_COMPUTER_EGRESS` is already set before it runs. As read at v0.16.0, when `docker` is missing it installs Docker only if it is being run as root; otherwise it stops and tells you to install Docker first. At that release it also prunes the images it replaced. Your release may differ; that is why you read it.
 
-4. Prepare only. This writes the settings file and starts nothing:
+4. Prepare only. As read at v0.16.0, with `--prepare-only` the installer stops once its files are ready, before the firewall step, the image pull and the start, and says to run it again:
 
         (cd ~/rakazo && RAKAZO_IMAGE_TAG=$TAG bash install-images.sh --prepare-only)
 
@@ -62,7 +62,7 @@ Do these steps in this order. Each one depends on the one before.
             WEB_ORIGIN=$ADDR BETTER_AUTH_URL=$ADDR API_URL=$ADDR RAKAZO_HOST=rakazo.example.com \
             RAKAZO_WEB_BIND=127.0.0.1 SIGNUPS_ENABLED=false CONTENT_ENCRYPTION=on SANDBOX_COMPUTER_EGRESS=auto
 
-    Sign-ups stay off from the first start. Because `SANDBOX_COMPUTER_EGRESS` is now set, the installer skips its firewall step; see "Limits" for what that leaves open.
+    Sign-ups stay off from the first start. As read at v0.16.0, the installer skips its firewall step when `SANDBOX_COMPUTER_EGRESS` is set in your shell or already has a line in the settings file, so the key set here counts. Without it the installer tries to install host firewall rules, which needs root. See "Limits" for what skipping it leaves open.
 
 6. Run the installer:
 
@@ -74,7 +74,7 @@ From then on, a changed key reaches the containers on the next `scripts/rakazo-h
 
     scripts/rakazo-host up
 
-Keep a copy of the settings file somewhere safe, by hand. It is the one hidden file the installer writes in the stack folder; `ls -a ~/rakazo` shows it. The `ENCRYPTION_KEY` in it has no copy anywhere else: losing the file strands stored credentials and encrypted content, and the backups do not hold it.
+Keep a copy of the settings file somewhere safe, by hand. It is the hidden settings file in the stack folder; `ls -a ~/rakazo` shows it. The `ENCRYPTION_KEY` in it has no copy anywhere else: losing the file strands stored credentials and encrypted content, and the backups do not hold it.
 
 ## First account
 
@@ -106,13 +106,13 @@ To move to a new address, set `WEB_ORIGIN`, `BETTER_AUTH_URL`, `API_URL` and `RA
 
     scripts/rakazo-host backup
 
-A backup is two files: the database dump (`pg_dump` custom format, run inside the Postgres container) and an archive of the app volume, which holds the bots' computer homes. The command checks that the app volume exists before it archives it. It writes both files into a hidden partial folder, checks the dump with the database's own restore tool and the archive by listing it, and only then renames the folder to today's date under the backups folder. Folders are mode 700 and files 600. A failed backup leaves no partial folder and adds or changes no dated folder. It then keeps the 14 newest dated folders (`--keep N` changes that). Today's backup is never the one pruned, and a folder whose name is not a date is never removed. It prints one line: where the backup is, how many dump entries, how many dated folders kept.
+A backup is two files: the database dump (`pg_dump` custom format, run inside the Postgres container) and an archive of the app volume, which holds the bots' computer homes. The command checks that the app volume exists before it archives it. It writes both files into a hidden partial folder, checks the dump with the database's own restore tool and the archive by listing it, and only then renames the folder to today's date under the backups folder. A second backup on the same day replaces the first, and only after the new one has passed its checks. The dated folder is mode 700 and both files 600, and the backups folder is made 700 when the command creates it. A failed backup leaves no partial folder and adds or changes no dated folder. It then keeps the 14 newest dated folders (`--keep N` changes that). Today's backup is never the one pruned, and a folder whose name is not a date is never removed. It prints one line: where the backup is, the number of dump entries (the line count of the dump's own listing), and how many dated folders it kept.
 
 Rakazo's own backup and restore scripts drive its source-checkout compose file and install as root, so they do not fit the published-images install. That is why the add-on has its own.
 
 The backups sit on the host's own disk, unencrypted, and without the encryption key (see "Install"). An off-site copy is yours to arrange. On the install these steps come from, a backup was 38 to 56 MB.
 
-To run it nightly, take the cron lines from the usage text: run `scripts/rakazo-host` with no arguments and paste the block it prints, with your checkout's path in place of the placeholder. The block holds three lines: the backup nightly, the guard every five minutes (see "Docker restarts"), and the stack at boot, all logging under your user's state folder for Operator OS. A systemd timer running the same command is the alternative.
+To run it nightly, take the cron lines from the usage text: run `scripts/rakazo-host` with no arguments and paste the block it prints, with your checkout's path in place of the placeholder. The block holds three lines: the backup nightly, the guard every five minutes (see "Docker restarts"), and the stack at boot, all logging under your user's state folder for Operator OS. Run the block once: it appends to your crontab, and a second run adds the lines again. A systemd timer running the same command is the alternative.
 
 ## Restore drill
 
@@ -120,7 +120,7 @@ The drill restores a backup into a scratch stack beside the live one, tells you 
 
     scripts/rakazo-host drill ~/backups/rakazo/YYYY-MM-DD
 
-Replace the date with a folder that `backup` wrote. The scratch project is `rakazo-drill`, with its web on port 15173 and its API on 13100, beside the live stack. The drill starts the scratch database, creates the application role as Rakazo's backup guide says for a new stack, restores the dump in one transaction, extracts the volume archive, runs the migrations, and starts only the API and the web. It never starts the supervisor or the worker, so no restored routine runs and your live bot computers are not touched. It prints the user, bot and message counts and the web status. Then, whether it succeeded or failed, it removes the scratch stack, its networks and every scratch volume.
+Replace the date with a folder that `backup` wrote. The scratch project is `rakazo-drill`, with its web on port 15173 and its API on 13100, beside the live stack. The drill starts the scratch database, creates the application role as Rakazo's backup guide says for a new stack, restores the dump in one transaction, extracts the volume archive, runs the migrations, and starts only the API and the web. It never starts the supervisor or the worker, so no restored routine runs and your live bot computers are not touched. It never pulls an image: it uses the ones the install pulled and the small helper image the backup also uses. It prints the user, bot and message counts and the web status. Then, whether it succeeded or failed, it removes the scratch stack, its networks and every scratch volume.
 
 Run one after every upgrade, and again once the account and the bots exist, so the counts are not zero. On the install these steps come from, a drill took about 34 seconds.
 
@@ -145,6 +145,7 @@ The order that worked:
 
         TAG=vX.Y.Z
         curl -fsSL -o ~/rakazo/install-images.sh https://raw.githubusercontent.com/elie222/rakazo/$TAG/infra/compose/install-images.sh
+
 4. If the link is slow, pull the images beforehand.
 5. Set both image tags, then run the installer, which keeps the settings file:
 
@@ -157,7 +158,7 @@ The order that worked:
 
 The worker has a 50-minute stop grace so running jobs finish. The bots' computer starts on the new image at its next use; run `scripts/rakazo-host computer` once it is awake.
 
-The way back: set the old tag and run the old installer again. Migrations only go forward, so going back past a migration needs the backup taken before the upgrade. Keep the old compose file, the old installer and the old images until the new release has run for a while.
+The way back: set both image tags back to the old tag with `scripts/rakazo-host set`, then run the old installer you copied aside in step 3. Migrations only go forward, so going back past a migration needs the backup taken before the upgrade. Keep the old compose file, the old installer and the old images until the new release has run for a while.
 
 ## Docker restarts
 
@@ -167,7 +168,7 @@ One fault does not heal by itself. With Docker's `live-restore` on, a Docker res
 
     scripts/rakazo-host guard
 
-The guard compares the socket the supervisor holds with the host's. When the supervisor is not running, either side cannot be read, or the two match, it does nothing and prints nothing. When they differ it restarts the supervisor and prints one line naming both, at most once an hour. It reads the host's socket at /var/run/docker.sock, or at the path in `DOCKER_HOST` when that is a unix address, so with rootless Docker the cron line needs `DOCKER_HOST` set; and its docker calls give up after 60 seconds. Schedule it every five minutes with the cron block from the usage text (see "Backup").
+The guard compares the socket the supervisor holds with the host's. In three cases it does nothing and prints nothing: the supervisor is not running, either socket cannot be read, or the two match. When they differ it restarts the supervisor and prints one line naming both. It restarts at most once an hour, counted from the attempt, so a restart that failed is not tried again for an hour; within that hour it prints one line on every run saying the socket still differs and the supervisor was left alone. It reads the host's socket at /var/run/docker.sock, or at the path in `DOCKER_HOST` when that is a unix address; if your Docker socket is somewhere else, set `DOCKER_HOST` in the cron line. Its docker calls give up after 60 seconds. A missing `docker`, or a docker call that gives no answer within 60 seconds, is one line and a non-zero exit. Schedule it every five minutes with the cron block from the usage text (see "Backup").
 
 ## Giving the bots your repo
 
@@ -193,11 +194,13 @@ Then make the computer ready. Open any bot's computer in the Rakazo app so it is
 It finds the one running computer, and as the computer's own user it checks and sets only what differs:
 
 - a link from the computer's home to the mounts root. Rakazo's file tools, and a command's working directory, resolve every absolute path inside the bot's home, so this link is what lets a bot's file tools reach the clone;
-- a link that puts `scripts/agent-git` from the mounted clone first on the path as `git`;
-- a block in the profile that puts the add-on's Python and then the home's own `bin` folder first on the path, keeping every other line of the profile;
+- a link named `git` in the home's `.local/bin` folder that points at `scripts/agent-git` in the mounted clone;
+- a marked block in the profile that puts the add-on's Python and then the home's `.local/bin` first on the path, keeping every other line of the profile;
 - a GitHub credential helper;
 - the git setting that names that helper;
 - a Python environment in the home with the two packages this repository's scripts import beyond the standard library.
+
+Why the `git` link takes effect, as read in Rakazo's source at v0.13.0: a bot's command runs in a login shell, and so do a command watch and the terminal. In each, the system profile resets the path and the computer image's own profile script then puts the home's `.local/bin` first, so the link named `git` there is found before the real git even without the add-on's profile block, which adds the Python environment ahead of it. The run in "What has been run" saw the same in the v0.16.0 image: in a login shell, `git` was the link.
 
 It prints one line for each of these six items, `already right` or `set`, and changes nothing on a second run. When something that is not a link already sits where one of its links belongs, it leaves that alone and refuses instead. A sleeping computer is left alone with one line saying how to wake it, and more than one running computer is refused. These items live in the computer's home, which survives Reset, Recover and Update. Deleting the computer or the bot removes them; run the step again and it puts them back.
 
@@ -223,28 +226,49 @@ Say these to yourself before you trust the add-on with more than it does.
 
 ## Removal
 
+These steps were not run: the install these steps come from was never removed. They are plain Docker and Docker Compose use, and the add-on has no command for them.
+
 1. Remove the three cron lines with `crontab -e`.
-2. Stop the stack and keep its data:
+2. Stop the stack, keeping its data. This is Compose's `down` in the form `scripts/rakazo-host` builds its own calls, run from the stack folder:
 
-        (cd ~/rakazo && docker compose -p rakazo down)
+        (cd ~/rakazo && docker compose -p rakazo --env-file .env -f docker-compose.images.yml down)
 
-    Adding `-v` to that command deletes the data too.
+    An agent cannot run this line for you, because this repository's guard refuses a command that names an env file, so this step is yours.
 
-3. When you are sure, delete the stack folder, the backups and the bots' clone, and revoke the GitHub token.
+3. Stop and remove any bot computer container. A bot's computer is made by the supervisor and is not part of the compose project, so stopping the stack does not remove it. List them, then remove each by the name the list shows:
+
+        docker ps -a --filter name=rakazo-bot-team
+        docker rm -f NAME
+
+4. When you are sure, remove the project's volumes, which hold the data, then the stack folder, the backups and the bots' clone, and revoke the GitHub token. List the volumes, then remove each by name:
+
+        docker volume ls --filter name=rakazo_
+        docker volume rm NAME
 
 ## What has been run
 
 The steps on this page come from an install that ran Rakazo v0.13.0 and then v0.16.0. Note your own release and its image digests in your own ops notes; this page pins neither.
 
-This copy of `scripts/rakazo-host` and `scripts/agent-git` was run against a live v0.16.0 server, with a scratch backups folder, reading the live stack and changing nothing in it:
+The scripts as they are in this copy were run once, end to end, against a live v0.16.0 server, with a scratch backups folder. The run read the live stack and changed nothing in it:
 
-- With no arguments, `scripts/rakazo-host` printed the usage text and exited 1.
-- `backup` ran twice. Each run exited 0 with its one line and 1529 dump entries. After the first, the backups folder and the dated folder were mode 700, both files 600, and no partial folder was left. The backup was about 56 MB on that install.
-- `drill` ran twice, each time of the backup just taken, and exited 0 with the scratch web at HTTP 200. The second run's output, kept whole, counted 1 user, 6 bots and 144 messages; the first run's counts line was not kept. Afterwards no container, volume or network of the scratch project was left.
-- `drill` of an empty folder was refused in one line with exit 1, before any Docker call.
+- With no arguments, `scripts/rakazo-host` exited 1.
+- `backup` exited 0 with its one line. The backups folder and the dated folder were mode 700, both files 600, and no partial folder was left.
+- `backup --keep 1`, with a folder named for a later date present, exited 0. Today's folder stayed and the later-dated one was pruned.
+- `drill` of today's backup printed the counts line and the scratch web at HTTP 200, and exited 0. Afterwards no container, volume or network of the scratch project was left.
+- `drill` of an empty folder was refused in one line with exit 1.
+- After the drill the live stack's services were up as before.
 - `guard` on the healthy stack printed nothing and exited 0. The two sockets matched and the supervisor was not restarted.
-- `computer`, with the bots' computer asleep, printed its asleep line, changed nothing and exited 0.
-- `computer` was then run against a throwaway container made by hand from the v0.16.0 computer image with the image's own command, its user and a scratch repository mounted at `/srv/operator-os`. The first run printed six lines ending `set`, the second the same six ending `already right`. In a login shell there, `git` was the link to `scripts/agent-git`; it refused a forced push, a hard reset, sweep staging and a no-verify commit with the guard's own reasons and exit 1, and passed `git status` and `git log` through. `python3` was the add-on's environment, built with the image's own `uv` and Python, with both packages importable. `git credential fill` for github.com, with a made-up `GH_TOKEN`, got that value back from the helper through the setting the step wrote.
-- After these runs the live stack's services were up as before, and the throwaway container and every scratch folder were removed.
+- `computer`, with the bots' computer asleep, printed its asleep line and exited 0.
 
-Not run from this copy: the install steps; `set`, `up` and `owner` against a live server, which were exercised by the fixture (`scripts/test-rakazo-host`) only; `guard` with a socket that really differs; `computer` against a computer the supervisor made; a bot's own push with a token from the Vault. A fresh install from this copy has not been run end to end.
+Then `computer` was run against a throwaway container made by hand from the v0.16.0 computer image, on the image's own command, with a scratch repository mounted at `/srv/operator-os` and a profile holding two lines of the user's own:
+
+- The first run printed six lines ending `set`, the second the same six ending `already right`.
+- The profile afterwards held the user's two lines, then the one marked block.
+- In a login shell in the mounted repository, `git` was the link to `scripts/agent-git`. `git status` and `git log` passed.
+- A forced push, a hard reset, sweep staging and a no-verify commit were each refused with the check's own reason and exit 1. So was a worktree restore with `--staged` hidden inside an argument.
+- A commit whose message names a destructive form was committed: the check allows those words as typed, and so does the wrapper.
+- `python3` was the add-on's environment, with both packages importable.
+- `git credential fill` for github.com, with a made-up `GH_TOKEN`, got that value back from the helper.
+- Afterwards the throwaway container and the scratch folder were removed, and the live services were up as before.
+
+Not run from this copy: the install steps; `set`, `up` and `owner` against a live server, which were exercised by the fixture (`scripts/test-rakazo-host`) only; `guard` with a socket that really differs; a `drill` stopped by a signal; `computer` against a computer the supervisor made; a bot's own push with a token from the Vault; the removal steps. A fresh install from this copy has not been run end to end.
