@@ -16,12 +16,14 @@ logic and the same doctor path** as local sessions, not a softer parallel policy
 |---|---|---|---|
 | Local interactive | Claude Code, Codex, Grok Build | Working tree | Direct edits, PreToolUse guards, `.githooks` |
 | Remote agent | Any host that cannot load PreToolUse hooks | Clone or hosting API | Bookkeeping: `scripts/agent-mutate`. Owner files: inbox only, the operator applies |
-| Shared bot computer | Bots on a self-hosted Rakazo server | Their own clone, mounted into the computer | Direct edits behind the `scripts/agent-git` wrapper and the clone's `.githooks`. No tool-call guard |
+| Shared bot computer | Bots on a self-hosted Rakazo server | Their own clone, mounted into the computer | Bookkeeping: `scripts/agent-mutate`. Owner files: inbox only, the operator applies |
 
-A shared bot computer has no hook on a tool call. The wrapper refuses exactly what the
-destructive-git check refuses for the same command typed in a shell, and it is a floor against
-mistakes, not a fence: a bot can reach the real git or edit the wrapper and hooks in its read-write clone, and
-every bot on the server sees the mount. A branch rule on GitHub is the stop that holds against a
+A shared bot computer is a remote agent host like any other: it has no hook on a tool call, and
+its bots write through the two pipelines below. The add-on changes no write rule. What it adds is
+the bots' own clone and `scripts/agent-git` as a floor under git itself in that clone. The wrapper
+gives the destructive-git check's verdict on the command as it renders the arguments; it is not a
+fence, since a bot can reach the real git or edit the wrapper and hooks in its read-write clone.
+Every bot on the server sees the mount, a branch rule on GitHub is the stop that holds against a
 forced push, and the host never runs a script or git inside the bots' clone. Setup and the full
 limits: [`docs/rakazo.md`](../../docs/rakazo.md).
 
