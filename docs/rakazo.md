@@ -2,7 +2,7 @@
 
 **Stale after:** 2027-03-04 - this page describes a third-party project that ships a release every few days. Re-check every step against the release you run.
 
-This add-on is optional. Nothing else in Operator OS needs it, and a copy that never installs it is unchanged. It is written for a solo operator who is comfortable in a terminal, or for the agent working for one. Every command below is run from the root of your Operator OS checkout unless the step says otherwise.
+This add-on is optional. Nothing else in Operator OS needs it, and a copy that never installs it is unchanged. It is written for a solo operator who is comfortable in a terminal, or for the agent working for one. Everything on this page is run on the server's host, in a checkout of this repository there: every command below is run from the root of that checkout unless the step says otherwise.
 
 ## What this is and what it is not
 
@@ -20,6 +20,7 @@ It is not an installer. Rakazo's own installer does the install, and you run it.
 - A Linux host with Docker that stays on. Ubuntu under WSL2 counts. Hosting on macOS or on native Windows was not tried.
 - Room for the images and the stack. On the install these steps come from, the images took about 5.4 GB at v0.16.0 (app 3 GB, computer 2.4 GB), the five services used about 1.25 GB of memory when idle, and one bot computer was capped at 2 GiB of memory by default.
 - Python 3.9 or newer and this repository on that host, so you can run `scripts/rakazo-host` there.
+- A user on that host who can run `docker` by itself. The add-on never calls sudo; on most hosts that means being in the docker group.
 - For the bots to push: a GitHub account that can make a fine-grained token for your repository.
 
 Rakazo publishes two images: ghcr.io/elie222/rakazo/app (the API, worker, web, supervisor and migrations) and ghcr.io/elie222/rakazo/computer (the bots' computer). The install from published images also runs Postgres 16.
@@ -44,7 +45,11 @@ Do these steps in this order. Each one depends on the one before.
         mkdir -p ~/rakazo
         chmod 700 ~/rakazo
 
-3. Fetch Rakazo's installer, install-images.sh, from Rakazo's repository as it is at that tag (not from the default branch), into the stack folder. Read it whole before you run it. As read at v0.13.0, it downloads the published-images compose file and an example settings file into its own folder, writes the settings file there with generated secrets (mode 600), pulls the images and starts them. Its one step outside the folder is a restricted-egress firewall script run with sudo, which it skips when `SANDBOX_COMPUTER_EGRESS` is already set before it runs. As read at v0.16.0, it also installs Docker when Docker is missing and it runs as root, and it prunes the images it replaced. Your release may differ; that is why you read it.
+3. Fetch Rakazo's installer, install-images.sh, from Rakazo's repository as it is at that tag (not from the default branch), into the stack folder:
+
+        curl -fsSL -o ~/rakazo/install-images.sh https://raw.githubusercontent.com/elie222/rakazo/$TAG/infra/compose/install-images.sh
+
+    That is where the installer sat at v0.16.0; a later release may move it, and then you find it in Rakazo's repository at your tag. Read it whole before you run it. As read at v0.13.0, it downloads the published-images compose file and an example settings file into its own folder, writes the settings file there with generated secrets (mode 600), pulls the images and starts them. Its one step outside the folder is a restricted-egress firewall script run with sudo, which it skips when `SANDBOX_COMPUTER_EGRESS` is already set before it runs. As read at v0.16.0, it also installs Docker when Docker is missing and it runs as root, and it prunes the images it replaced. Your release may differ; that is why you read it.
 
 4. Prepare only. This writes the settings file and starts nothing:
 
@@ -136,7 +141,10 @@ The order that worked:
         OLD=vA.B.C
         (cd ~/rakazo && cp install-images.sh install-images.sh.$OLD && cp docker-compose.images.yml docker-compose.images.yml.$OLD)
 
-    Then fetch the new release's installer into the stack folder and read what changed in it.
+    Then fetch the new release's installer into the stack folder, the same way as at install, with the new tag, and read what changed in it:
+
+        TAG=vX.Y.Z
+        curl -fsSL -o ~/rakazo/install-images.sh https://raw.githubusercontent.com/elie222/rakazo/$TAG/infra/compose/install-images.sh
 4. If the link is slow, pull the images beforehand.
 5. Set both image tags, then run the installer, which keeps the settings file:
 
