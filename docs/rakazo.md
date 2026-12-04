@@ -57,7 +57,7 @@ Do these steps in this order. Each one depends on the one before.
 
         (cd ~/rakazo && RAKAZO_IMAGE_TAG=$TAG bash install-images.sh --prepare-only)
 
-5. Set the keys before the first start. The settings file holds the generated secrets, so never open it, print it or copy it into a chat. Change it only with `scripts/rakazo-host set`, which changes only the keys it lists, prints key names and never a value, keeps every other line as it was, and refuses a value that holds a line break or any other control character, a quote, a hash mark, a dollar sign or a backslash. A refusal never repeats the value, and a write that fails leaves no copy of the settings behind. Replace the address with the one your apps will use (see "Reaching it from your devices"); all three address keys take the same address, and `RAKAZO_HOST` takes its host name:
+5. Set the keys before the first start. The settings file holds the generated secrets, so never open it, print it or copy it into a chat. Change it only with `scripts/rakazo-host set`, which changes only the keys it lists, prints key names and never a value, keeps every other line as it was, and refuses a value that holds a line break or any other control character, a quote, a hash mark, a dollar sign or a backslash. A refusal never repeats the value, and a write that fails leaves no copy of the settings behind. A settings file that is a link is changed where the link leads, and the link stays a link. Replace the address with the one your apps will use (see "Reaching it from your devices"); all three address keys take the same address, and `RAKAZO_HOST` takes its host name:
 
         ADDR=https://rakazo.example.com
         scripts/rakazo-host set RAKAZO_IMAGE_TAG=$TAG RAKAZO_COMPUTER_IMAGE_TAG=$TAG \
@@ -84,7 +84,7 @@ For an installation without email, Rakazo's accounts guide uses its bootstrap co
 
     scripts/rakazo-host owner
 
-Run it at a terminal; it refuses otherwise, and it refuses before asking anything when the terminal cannot hide what you type. Over ssh, use `ssh -t`. It asks for the email, then the password twice through hidden prompts, and refuses a password under 16 characters or two entries that differ. The password reaches Rakazo through the environment, never as an argument, and is written to no file.
+Run it at a terminal; it refuses otherwise. It asks for the email first, and when the terminal cannot hide what you type it then refuses before any password prompt. Over ssh, use `ssh -t`. It asks for the email, then the password twice through hidden prompts, and refuses a password under 16 characters or two entries that differ. The password reaches Rakazo through the environment, never as an argument, and is written to no file.
 
 Sign in with that account in the web app. On the first visit Rakazo's onboarding creates a first bot when none exists. As read at v0.13.0, Rakazo allows 10 sign-ins per 15 minutes, and a sign-up on a closed server is refused with `REGISTRATION_CLOSED`.
 
@@ -110,9 +110,9 @@ To move to a new address, set `WEB_ORIGIN`, `BETTER_AUTH_URL`, `API_URL` and `RA
 
 A backup is two files: the database dump (`pg_dump` custom format, run inside the Postgres container) and an archive of the app volume, which holds the bots' computer homes. The command checks that the app volume exists before it archives it; a missing volume is a failure, not an empty archive. Each run writes both files into a hidden partial folder of its own, checks the dump with the database's own restore tool and the archive by listing it and reading it to the end, and only then puts the folder in place under today's date in the backups folder. The dated folder is mode 700 and both files 600, and the backups folder is made 700 when the command creates it.
 
-What a failure leaves: a failure before the new backup is complete adds or changes no dated folder and leaves no partial folder. An earlier backup of the same day is swapped out only once the new one is in place, so a second backup on the same day replaces the first only when it has passed its checks. After that the command keeps the 14 newest dated folders (`--keep N` changes that). Today's backup is never the one pruned, and a folder whose name is not a date, or a link, is never removed. A failure while pruning leaves the new backup where it is, removes nothing further, says both, and exits non-zero.
+What a failure leaves: a failure before the new backup is complete adds or changes no dated folder and leaves no partial folder. An earlier backup of the same day is swapped out only once the new one is in place, so a second backup on the same day replaces the first only when it has passed its checks. After that the command keeps the 14 newest dated folders (`--keep N` changes that). Today's backup is never the one pruned, and a folder whose name is not a date, or a link, is never removed. A failure or a stop in the middle of the same-day swap puts the earlier backup back under its date. If that also fails, the earlier backup stays in the backups folder under a hidden name that ends `.earlier`; nothing removes it, and you move it back by hand. A failure while pruning leaves the new backup where it is, removes nothing further, says both, and exits non-zero. It prints one line: where the backup is, the number of dump entries (the line count of the dump's own listing), and how many dated folders it kept.
 
-Run one `rakazo-host` command at a time. The commands do not lock against each other, so two runs at once are not supported. It prints one line: where the backup is, the number of dump entries (the line count of the dump's own listing), and how many dated folders it kept.
+Run one `rakazo-host` command at a time. The commands do not lock against each other, so two runs at once are not supported. The scheduled guard runs every five minutes, so it will run beside the nightly backup; that pair is fine, because the guard reads two socket ids and at most restarts the supervisor, which the backup does not use.
 
 Rakazo's own backup and restore scripts drive its source-checkout compose file and install as root, so they do not fit the published-images install. That is why the add-on has its own.
 
@@ -126,7 +126,12 @@ The drill restores a backup into a scratch stack beside the live one, tells you 
 
     scripts/rakazo-host drill ~/backups/rakazo/YYYY-MM-DD
 
-Replace the date with a folder that `backup` wrote. The scratch project is `rakazo-drill`, with its web on port 15173 and its API on 13100, beside the live stack. The drill starts the scratch database, creates the application role as Rakazo's backup guide says for a new stack, restores the dump in one transaction, extracts the volume archive, runs the migrations, and starts only the API and the web. It never starts the supervisor or the worker, so no restored routine runs and your live bot computers are not touched. The scratch stack's own calls never pull an image; they use the ones the install pulled. The small helper image the backup also uses is Docker's to fetch if it is not there yet. It prints the user, bot and message counts and the web status. Then, whether it succeeded or failed, it removes the scratch stack, its networks and every scratch volume.
+Replace the date with a folder that `backup` wrote. The scratch project is `rakazo-drill`, with its web on port 15173 and its API on 13100, beside the live stack. The drill starts the scratch database, creates the application role as Rakazo's backup guide says for a new stack, restores the dump in one transaction, extracts the volume archive, runs the migrations, and starts only the API and the web. It never starts the supervisor or the worker, so no restored routine runs and your live bot computers are not touched. The scratch stack's own calls never pull an image; they use the ones the install pulled. The small helper image the backup also uses is Docker's to fetch if it is not there yet. It prints the user, bot and message counts and the web status. Then, whether it succeeded or failed, it removes the scratch stack, its networks and every scratch volume. Once the drill's steps have ended, whether they passed, failed or were stopped, a stop by SIGTERM or SIGHUP (a dropped ssh session sends SIGHUP) no longer interrupts the run, so that removal runs to its end. Ctrl-C still stops it, on purpose, so a hung cleanup can be ended from the keyboard. To remove what such an interrupt leaves, run from the repository root the same two calls the drill makes:
+
+    (cd ~/rakazo && docker compose -p rakazo-drill --env-file .env -f docker-compose.images.yml down -v --remove-orphans)
+    docker volume rm -f rakazo-drill_appdata
+
+The first line names the settings file, so an agent cannot run it for you; it is yours.
 
 Run one after every upgrade, and again once the account and the bots exist, so the counts are not zero.
 
@@ -224,7 +229,7 @@ Pushing: make a fine-grained GitHub token for this one repository, with Contents
 
 The bots pull their clone themselves at the start of a run. The host does not pull it.
 
-Rakazo's file tool writes every file with mode 600. Git ignores that on a plain file, but reads a script's 755 turned 600 as a change, so a bot edits a script through the shell.
+Rakazo's file tool writes every file with mode 600. Git ignores that on a plain file, but reads a script's 755 turned 600 as a change, so a bot edits a script through the shell. If `scripts/agent-git` in the bots' clone loses its execute bit this way, the shell passes over the `git` link and runs the real git, unguarded. `computer` counts a link as right only when what it leads to can be run or entered, so it refuses by name at the `git` link when it finds that. Put it right with `chmod 755 scripts/agent-git` in the clone, then run `scripts/rakazo-host computer` again.
 
 A bot computer's memory limit is `RAKAZO_COMPUTER_MEMORY`. A changed limit reaches an existing computer only when it is rebuilt.
 
@@ -284,7 +289,7 @@ Then `computer` was run against a throwaway container made by hand from the v0.1
 - The profile afterwards held the user's two lines, then the one marked block.
 - In a login shell in the mounted repository, `git` was the link to `scripts/agent-git`. `git status` and `git log` passed.
 - A forced push, a hard reset, sweep staging, a no-verify commit and a worktree restore with `--staged` hidden inside an argument were each refused with the check's own reason and exit 1.
-- A commit whose message names a destructive form was committed.
+- A commit with the message `Notes; switch -C docs` passed the check and was committed. The check did not refuse this one, though it does refuse some messages, as "Limits" says.
 - `python3` was the add-on's environment, with both packages importable.
 - `git credential fill` for github.com, with a made-up `GH_TOKEN`, got that value back from the helper. The helper called with two arguments printed nothing.
 - Afterwards the throwaway container and the scratch folder were removed, the host held no dangling volume, and the live services were up as before.
