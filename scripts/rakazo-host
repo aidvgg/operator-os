@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Run and look after a self-hosted Rakazo server, on its host.
+
+usage:
+  rakazo-host set KEY=VALUE ...   change named non-secret keys in the settings file; prints key names only
+  rakazo-host up                  start the stack and wait until it is healthy (at most ten minutes)
+  rakazo-host owner               at a terminal: create the first account through hidden prompts
+
+environment:
+  RAKAZO_DIR      the stack folder Rakazo's installer wrote (default ~/rakazo)
+  RAKAZO_BACKUPS  the backups folder (default ~/backups/rakazo)
+
+The settings file holds generated secrets: this command never prints or copies it and changes only
+the keys it lists. The account password reaches Rakazo's bootstrap through the environment, never
+an argument, and is written to no file.
+"""
+import getpass
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RAKAZO_DIR = Path(os.environ.get("RAKAZO_DIR") or Path.home() / "rakazo")
+SETTINGS = RAKAZO_DIR / ".env"
+COMPOSE_FILE = RAKAZO_DIR / "docker-compose.images.yml"
+ALLOWED = {"RAKAZO_IMAGE_TAG", "RAKAZO_COMPUTER_IMAGE_TAG", "WEB_ORIGIN", "BETTER_AUTH_URL", "API_URL", "RAKAZO_HOST",
+           "RAKAZO_ALLOWED_HOSTS", "RAKAZO_WEB_BIND", "RAKAZO_WEB_PORT", "RAKAZO_API_PORT", "SIGNUPS_ENABLED",
+           "SANDBOX_COMPUTER_EGRESS", "CONTENT_ENCRYPTION", "RAKAZO_COMPUTER_MEMORY", "RAKAZO_COMPUTER_CPUS",
+           "RAKAZO_COMPUTER_PIDS_LIMIT", "SANDBOX_TEAM_SCREEN_LIMIT", "SANDBOX_COMPUTER_MOUNTS", "LOG_LEVEL"}
+
+
+def usage():
+    sys.exit(__doc__)
+
+
+def fail(message):
+    sys.exit(f"rakazo-host: {message}")
+
+
+def run(step, cmd, **kw):
+    kw.setdefault("stdin", subprocess.DEVNULL)  # children read input only when fed it on purpose
+    try:
+        done = subprocess.run(cmd, **kw)
+    except OSError as error:
+        fail(f"{step}: cannot run {cmd[0]}: {error.strerror}")
+    if done.returncode != 0:
+        fail(f"{step} failed with exit status {done.returncode}")
+    return done
+
+
+def compose_cmd(project="rakazo"):
+    for path in (SETTINGS, COMPOSE_FILE):
+        if not path.is_file():
+            fail(f"{path} is missing: run Rakazo's installer in {RAKAZO_DIR} first")
+    if not shutil.which("docker"):
+        fail("docker is not on the path")
+    return ["docker", "compose", "-p", project, "--env-file", str(SETTINGS), "-f", str(COMPOSE_FILE)]
+
+
+def compose(step, *args, project="rakazo", **kw):
+    return run(step, compose_cmd(project) + list(args), **kw)
+
+
+def set_keys(pairs):
+    if not pairs:
+        fail("set needs at least one KEY=VALUE")
+    updates = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep:
+            fail(f"refused {key!r}: give it as KEY=VALUE")
+        if key not in ALLOWED:
+            fail(f"refused {key!r}: set changes only {', '.join(sorted(ALLOWED))}")
+        if re.search(r"[\r\n#'\"]", value):
+            fail(f"refused {key}: a value must be one line with no quote and no '#'")
+        updates[key] = value
+    if not SETTINGS.is_file():
+        fail(f"{SETTINGS} is missing: run Rakazo's installer in prepare-only mode first, then set keys before the install")
+    lines = SETTINGS.read_bytes().decode("utf-8").splitlines(True)
+    for key, value in updates.items():
+        found = [i for i, line in enumerate(lines) if re.match(rf"\s*(export\s+)?{key}\s*=", line)]
+        if [lines[i].rstrip("\r\n") for i in found] == [f"{key}={value}"]:
+            print(key, "unchanged")
+            continue
+        print(key, "set")
+        if lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        lines = [line for i, line in enumerate(lines) if i not in found[1:]]
+        if found:
+            lines[found[0]] = f"{key}={value}\n"
+        else:
+            lines.append(f"{key}={value}\n")
+    fd, tmp = tempfile.mkstemp(dir=SETTINGS.parent, prefix=".settings-")
+    with os.fdopen(fd, "wb") as out:
+        out.write("".join(lines).encode("utf-8"))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, SETTINGS)
+
+
+def up(args):
+    if args:
+        usage()
+    compose("start the stack", "up", "-d", "--wait", "--wait-timeout", "600")
+
+
+def owner(args):
+    if args:
+        usage()
+    if not sys.stdin.isatty():
+        fail("owner needs a terminal (ssh -t), so the password prompts stay hidden")
+    cmd = compose_cmd() + ["exec", "-T", "-e", "OWNER_EMAIL", "-e", "OWNER_PASSWORD", "api", "node",
+                           "dist/cli/bootstrap-owner.js"]
+    email = input("Email for the first account: ").strip()
+    password = getpass.getpass("Password, 16 characters or more (hidden): ")
+    if len(password) < 16 or password != getpass.getpass("Password again (hidden): "):
+        fail("no account created: the passwords differ or are under 16 characters")
+    run("create the first account", cmd, env=dict(os.environ, OWNER_EMAIL=email, OWNER_PASSWORD=password))
+    print("account created; sign in with it in the Rakazo app")
+
+
+COMMANDS = {"set": set_keys, "up": up, "owner": owner}
+
+
+def main(argv):
+    if not argv or argv[0] not in COMMANDS:
+        usage()
+    try:
+        COMMANDS[argv[0]](argv[1:])
+    except (EOFError, KeyboardInterrupt):
+        fail(f"{argv[0]} stopped before it finished")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

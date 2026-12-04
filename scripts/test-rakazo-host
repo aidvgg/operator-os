@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Exercise the Rakazo host command through its command line, with a stand-in docker on the path.
+
+No Docker, no network, no real settings file: every docker call lands in a stand-in that records its
+arguments, the account variables in its environment and whether its input was empty.
+"""
+import json
+import os
+import pty
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/rakazo-host"
+SETTINGS_NAME = ".env"
+COMPOSE_NAME = "docker-compose.images.yml"
+SECRET = b"SESSION_SECRET=made-up-fixture-value-41d8"
+PASSWORD = "plain-fixture-password-63"
+STAND_IN = """#!{python}
+import json, os, select, sys
+data = b""
+if not os.isatty(0) and select.select([0], [], [], 2)[0]:
+    data = os.read(0, 65536)
+names = ("OWNER_EMAIL", "OWNER_PASSWORD")
+with open(os.environ["STAND_IN_LOG"], "a") as log:
+    log.write(json.dumps({{"argv": sys.argv[1:], "tty": os.isatty(0), "stdin": data.decode("utf-8", "replace"),
+                          "env": {{k: os.environ[k] for k in names if k in os.environ}}}}) + "\\n")
+sys.exit(int(os.environ.get("STAND_IN_EXIT", "0")))
+"""
+
+
+class RakazoHost(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.home = self.dir / "home"
+        self.stack = self.home / "rakazo"
+        self.stack.mkdir(parents=True)
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        docker = self.bin / "docker"
+        docker.write_text(STAND_IN.format(python=sys.executable))
+        docker.chmod(0o755)
+        self.log = self.dir / "docker-calls.jsonl"
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "HOME": str(self.home),
+                    "STAND_IN_LOG": str(self.log)}
+
+    def host(self, *args, expected=0, stdin=""):
+        result = subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True,
+                                text=True, env=self.env, cwd=self.dir)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result
+
+    def refused(self, *args, stdin=""):
+        result = self.host(*args, expected=1, stdin=stdin)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertTrue(lines[0].startswith("rakazo-host: "), lines[0])
+        return lines[0]
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def install(self, stack=None):
+        stack = stack or self.stack
+        stack.mkdir(parents=True, exist_ok=True)
+        (stack / SETTINGS_NAME).write_text("SIGNUPS_ENABLED=false\n")
+        (stack / COMPOSE_NAME).write_text("services: {}\n")
+        return ["compose", "-p", "rakazo", "--env-file", str(stack / SETTINGS_NAME), "-f", str(stack / COMPOSE_NAME)]
+
+    def settings(self, content):
+        self.install()
+        path = self.stack / SETTINGS_NAME
+        path.write_bytes(content)
+        path.chmod(0o644)
+        return path
+
+    def test_set_changes_a_listed_key_in_place_and_keeps_every_other_line(self):
+        path = self.settings(b"# made by the installer\r\n" + SECRET + b"\nWEB_ORIGIN=http://localhost:3000\n\nLOG_LEVEL=warn\n")
+        result = self.host("set", "WEB_ORIGIN=https://bots.example.test")
+        self.assertEqual(path.read_bytes(), b"# made by the installer\r\n" + SECRET +
+                         b"\nWEB_ORIGIN=https://bots.example.test\n\nLOG_LEVEL=warn\n")
+        self.assertEqual(result.stdout, "WEB_ORIGIN set\n")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_set_collapses_duplicates_of_a_key_to_one_line(self):
+        path = self.settings(b"export SIGNUPS_ENABLED=true\n" + SECRET + b"\nSIGNUPS_ENABLED=true\n")
+        self.host("set", "SIGNUPS_ENABLED=false")
+        self.assertEqual(path.read_bytes(), b"SIGNUPS_ENABLED=false\n" + SECRET + b"\n")
+
+    def test_set_appends_a_key_the_file_lacks(self):
+        path = self.settings(SECRET)
+        self.host("set", "RAKAZO_HOST=bots.example.test")
+        self.assertEqual(path.read_bytes(), SECRET + b"\nRAKAZO_HOST=bots.example.test\n")
+
+    def test_set_reports_a_key_already_right_as_unchanged(self):
+        path = self.settings(b"LOG_LEVEL=warn\n" + SECRET + b"\n")
+        result = self.host("set", "LOG_LEVEL=warn", "RAKAZO_WEB_PORT=8088")
+        self.assertEqual(result.stdout, "LOG_LEVEL unchanged\nRAKAZO_WEB_PORT set\n")
+        self.assertEqual(path.read_bytes(), b"LOG_LEVEL=warn\n" + SECRET + b"\nRAKAZO_WEB_PORT=8088\n")
+
+    def test_set_refuses_unlisted_keys_and_unsafe_values_and_changes_nothing(self):
+        original = b"LOG_LEVEL=warn\n" + SECRET + b"\n"
+        path = self.settings(original)
+        for pairs in (["SESSION_SECRET=replaced"], ["DATABASE_PASSWORD=replaced"], ["LOG_LEVEL"],
+                      ["WEB_ORIGIN=https://a.example.test\nSESSION_SECRET=replaced"], ["LOG_LEVEL=info #loud"],
+                      ["API_URL=it's"], ['API_URL="quoted"'], ["LOG_LEVEL=info", "API_URL=a'b"], []):
+            with self.subTest(pairs=pairs):
+                line = self.refused("set", *pairs)
+                self.assertNotIn("made-up-fixture-value", line)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_set_without_a_settings_file_says_to_prepare_first(self):
+        self.assertIn("prepare-only", self.refused("set", "LOG_LEVEL=info"))
+        self.assertEqual(list(self.stack.iterdir()), [])
+
+    def test_up_starts_the_default_stack_and_waits_for_health(self):
+        prefix = self.install()
+        self.host("up")
+        self.assertEqual([c["argv"] for c in self.calls()],
+                         [prefix + ["up", "-d", "--wait", "--wait-timeout", "600"]])
+
+    def test_the_stack_folder_follows_its_override(self):
+        prefix = self.install(self.dir / "elsewhere")
+        self.env["RAKAZO_DIR"] = str(self.dir / "elsewhere")
+        self.host("up")
+        self.assertEqual(self.calls()[0]["argv"][:7], prefix)
+
+    def test_a_child_never_reads_the_callers_input(self):
+        self.install()
+        self.host("up", stdin="the rest of a piped script\n")
+        self.assertEqual([(c["tty"], c["stdin"]) for c in self.calls()], [(False, "")])
+
+    def test_a_failing_step_is_one_line_with_its_exit_status(self):
+        self.install()
+        self.env["STAND_IN_EXIT"] = "3"
+        line = self.refused("up")
+        self.assertIn("start the stack", line)
+        self.assertIn("exit status 3", line)
+
+    def test_no_docker_on_the_path_is_one_line(self):
+        self.install()
+        self.env["PATH"] = str(self.dir / "empty")
+        self.assertIn("docker", self.refused("up"))
+
+    def test_a_docker_that_cannot_start_is_one_line(self):
+        self.install()
+        (self.bin / "docker").write_text("#!/nonexistent/interpreter\n")
+        self.env["PATH"] = str(self.bin)
+        self.assertIn("start the stack", self.refused("up"))
+
+    def test_a_missing_compose_file_is_one_line_and_runs_nothing(self):
+        self.install()
+        (self.stack / COMPOSE_NAME).unlink()
+        self.assertIn(COMPOSE_NAME, self.refused("up"))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_missing_stack_folder_is_one_line(self):
+        self.env["RAKAZO_DIR"] = str(self.dir / "never-installed")
+        self.assertIn("never-installed", self.refused("up"))
+        self.assertEqual(self.calls(), [])
+
+    def test_owner_refuses_without_a_terminal(self):
+        self.install()
+        self.assertIn("terminal", self.refused("owner", stdin="owner@example.test\n" + PASSWORD + "\n"))
+        self.assertEqual(self.calls(), [])
+
+    def at_terminal(self, *answers):
+        """Run `owner` with a pseudo-terminal as its controlling terminal, answering each prompt in turn."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            try:
+                os.chdir(str(self.dir))
+                os.execve(sys.executable, [sys.executable, str(SCRIPT), "owner"], self.env)
+            finally:
+                os._exit(127)
+        transcript, answered = b"", 0
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if select.select([fd], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(fd, 1024)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    break
+                transcript += chunk
+            elif answered < len(answers) and transcript.count(b": ") > answered:
+                os.write(fd, answers[answered].encode() + b"\n")
+                answered += 1
+        else:
+            os.kill(pid, signal.SIGKILL)
+        os.close(fd)
+        status = os.waitpid(pid, 0)[1]
+        self.assertNotIn(b"Traceback", transcript)
+        return (os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1), transcript.decode("utf-8", "replace")
+
+    def files_holding(self, text):
+        return [p for p in self.home.rglob("*") if p.is_file() and text.encode() in p.read_bytes()]
+
+    def test_owner_hands_the_account_to_the_bootstrap_by_environment_only(self):
+        prefix = self.install()
+        code, transcript = self.at_terminal("owner@example.test", PASSWORD, PASSWORD)
+        self.assertEqual(code, 0, transcript)
+        calls = self.calls()
+        self.assertEqual([c["argv"] for c in calls], [prefix + ["exec", "-T", "-e", "OWNER_EMAIL", "-e", "OWNER_PASSWORD",
+                                                                "api", "node", "dist/cli/bootstrap-owner.js"]])
+        self.assertEqual(calls[0]["env"], {"OWNER_EMAIL": "owner@example.test", "OWNER_PASSWORD": PASSWORD})
+        self.assertFalse(calls[0]["tty"])
+        self.assertNotIn(PASSWORD, transcript)
+        self.assertEqual(self.files_holding(PASSWORD), [])
+
+    def test_owner_refuses_a_short_password_or_a_mismatch(self):
+        self.install()
+        for first, second in (("short-fixture-1", "short-fixture-1"), (PASSWORD, PASSWORD + "x")):
+            with self.subTest(first=first, second=second):
+                code, transcript = self.at_terminal("owner@example.test", first, second)
+                self.assertEqual(code, 1, transcript)
+                self.assertIn("rakazo-host: ", transcript)
+                self.assertEqual(self.calls(), [])
+                self.assertEqual(self.files_holding(first), [])
+
+    def test_owner_without_a_stack_fails_before_asking_anything(self):
+        code, transcript = self.at_terminal()
+        self.assertEqual(code, 1, transcript)
+        self.assertIn(f"rakazo-host: {self.stack / SETTINGS_NAME} is missing", transcript)
+        self.assertNotIn("email", transcript)
+
+    def test_owner_ended_at_a_prompt_is_one_line(self):
+        self.install()
+        code, transcript = self.at_terminal("\x04")
+        self.assertEqual(code, 1, transcript)
+        self.assertIn("rakazo-host: ", transcript)
+        self.assertEqual(self.calls(), [])
+
+    def test_no_arguments_prints_the_usage_and_fails(self):
+        result = self.host(expected=1)
+        for word in ("rakazo-host set KEY=VALUE", "rakazo-host up", "rakazo-host owner",
+                     "RAKAZO_DIR", "RAKAZO_BACKUPS"):
+            self.assertIn(word, result.stderr)
+
+    def test_an_unknown_command_prints_the_usage_and_fails(self):
+        self.install()
+        for args in (["launch"], ["up", "now"], ["owner", "someone"]):
+            self.assertIn("rakazo-host up", self.host(*args, expected=1).stderr)
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
