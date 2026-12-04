@@ -1,0 +1,48 @@
+name: Guard suite
+
+# The full guard suite takes minutes, so it runs only when the guard, its entry
+# points, its wiring or the suite itself changes. ci.yml runs the quick tier on
+# every push and pull request.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/lib/agent_guards/**"
+      - ".claude/hooks/**"
+      - "scripts/agent-guard"
+      - "scripts/agent-mutate"
+      - "scripts/agent-apply-inbox"
+      - "scripts/agent-git"
+      - ".claude/settings.json"
+      - ".codex/hooks.json"
+      - ".grok/hooks/**"
+      - "scripts/test-git-guard"
+      - ".github/workflows/guard-suite.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "scripts/lib/agent_guards/**"
+      - ".claude/hooks/**"
+      - "scripts/agent-guard"
+      - "scripts/agent-mutate"
+      - "scripts/agent-apply-inbox"
+      - "scripts/agent-git"
+      - ".claude/settings.json"
+      - ".codex/hooks.json"
+      - ".grok/hooks/**"
+      - "scripts/test-git-guard"
+      - ".github/workflows/guard-suite.yml"
+
+jobs:
+  full-guard-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run the full git guard suite
+        run: ./scripts/test-git-guard
