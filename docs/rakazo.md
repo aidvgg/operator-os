@@ -268,24 +268,25 @@ The steps on this page come from an install that ran Rakazo v0.13.0 and then v0.
 
 The scripts as they are in this copy were run once, end to end, against a live v0.16.0 server, with a scratch backups folder. The run read the live stack and changed nothing in it:
 
-- With no arguments, `scripts/rakazo-host` exited 1.
-- `backup` exited 0 with its one line. The backups folder and the dated folder were mode 700, both files 600, and no partial folder was left.
-- `backup --keep 1`, with a folder named for a later date present, exited 0. Today's folder stayed and the later-dated one was pruned.
+- With no arguments, `scripts/rakazo-host` exited 1. `set` with no pairs printed the usage text and exited 1.
+- `backup` exited 0 with its one line. The backups folder and the dated folder were mode 700, both files 600, and no partial folder was left. The archive passed gzip's own integrity test.
+- A second `backup` the same day, with `--keep 1` and a folder named for a later date present, exited 0. Today's folder stayed and held the newer dump, and the later-dated folder was the one pruned.
 - `drill` of today's backup printed the counts line and the scratch web at HTTP 200, and exited 0. Afterwards no container, volume or network of the scratch project was left.
 - `drill` of an empty folder was refused in one line with exit 1.
 - After the drill the live stack's services were up as before.
 - `guard` on the healthy stack printed nothing and exited 0. The two sockets matched and the supervisor was not restarted.
-- `computer`, with the bots' computer asleep, printed its asleep line and exited 0.
+- `computer` with its default name, checked first that no bot computer was running, printed its asleep line and exited 0.
 
 Then `computer` was run against a throwaway container made by hand from the v0.16.0 computer image, on the image's own command, with a scratch repository mounted at `/srv/operator-os` and a profile holding two lines of the user's own:
 
-- The first run printed six lines ending `set`, the second the same six ending `already right`.
+- Pointed at a mount place that does not exist, `computer` was refused by name at the `git` link, with exit 1.
+- With the real mount it set the remaining items, and a second run printed six lines ending `already right`.
 - The profile afterwards held the user's two lines, then the one marked block.
 - In a login shell in the mounted repository, `git` was the link to `scripts/agent-git`. `git status` and `git log` passed.
-- A forced push, a hard reset, sweep staging and a no-verify commit were each refused with the check's own reason and exit 1. So was a worktree restore with `--staged` hidden inside an argument.
-- A commit whose message names a destructive form was committed: the check allows those words as typed, and so does the wrapper.
+- A forced push, a hard reset, sweep staging, a no-verify commit and a worktree restore with `--staged` hidden inside an argument were each refused with the check's own reason and exit 1.
+- A commit whose message names a destructive form was committed.
 - `python3` was the add-on's environment, with both packages importable.
-- `git credential fill` for github.com, with a made-up `GH_TOKEN`, got that value back from the helper.
-- Afterwards the throwaway container and the scratch folder were removed, and the live services were up as before.
+- `git credential fill` for github.com, with a made-up `GH_TOKEN`, got that value back from the helper. The helper called with two arguments printed nothing.
+- Afterwards the throwaway container and the scratch folder were removed, the host held no dangling volume, and the live services were up as before.
 
-Not run from this copy: the install steps; `set`, `up` and `owner` against a live server, which were exercised by the fixture (`scripts/test-rakazo-host`) only; `guard` with a socket that really differs; a `drill` stopped by a signal; `computer` against a computer the supervisor made; a bot's own push with a token from the Vault; the removal steps. A fresh install from this copy has not been run end to end.
+Not run from this copy: the install steps; `set` beyond its usage, `up` and `owner` against a live server, which were exercised by the fixture (`scripts/test-rakazo-host`) only; `guard` with a socket that really differs; a `drill` stopped by a signal; `computer` against a computer the supervisor made; a bot's own push with a token from the Vault; the removal steps. A fresh install from this copy has not been run end to end.
