@@ -55,6 +55,8 @@ end is for the operator who wants to change the machinery by hand. Team or multi
 - A clock that shows upcoming commitments, overdue work and expired reference pages.
 - Guardrails that stop bank details and keys from ever landing in a saved snapshot, and stop the
   agent from running the few commands that destroy history.
+- Optional: always-on bots on a self-hosted Rakazo server, working in their own clone of this
+  folder behind the same destructive-git check. See [`docs/rakazo.md`](docs/rakazo.md).
 
 The template ships with a **fictional worked example** (Sam Rivera / Northwind Labs) so every
 part of it can be run end to end on day one. The setup clears that demo and puts your
@@ -159,6 +161,8 @@ these for you and tells you what is missing.
   `npm install`.
 - **poppler** (`pdfinfo`, `pdftotext`, `pdffonts`) for `scripts/pdf-check`.
 - **rclone** plus a configured cloud remote, only if you use the encrypted off-site backup.
+- **Docker** on a Linux host that stays on, only if you use the optional Rakazo add-on
+  ([`docs/rakazo.md`](docs/rakazo.md)).
 
 **Platform.** macOS is the reference platform and the only one the demo path has been run on end to
 end. On Linux the launchd plists become cron lines (each scheduled script's docstring carries one), the

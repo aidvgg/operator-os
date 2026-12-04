@@ -153,6 +153,7 @@ guard, not isolation. If you would rather have background agents isolated, chang
 | Media transcripts (`scripts/transcribe-media`, `scripts/scan-transcript-loops`) | An Apple Silicon Mac, `uv` (for `uvx`, which runs the pinned `mlx-whisper` engine) and `ffmpeg` (for `ffprobe`). No key: transcription runs locally. |
 | PDF text as evidence (`scripts/extract-pdf-text`) | poppler, the same install as `scripts/pdf-check`. |
 | A net-growth line budget on agent coding sessions | `python3 skills/run-coding-session/scripts/install_loc_budget.py`, run by you, never by an agent or onboarding (`--check` reports what is missing and changes nothing). It edits user-level files outside this repo (`~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `~/.codex/AGENTS.md`, `~/.codex/hooks.json`), backing each up first, and the Codex hooks run only after you trust them in `/hooks`. |
+| Always-on bots on a self-hosted Rakazo server, working in a clone of this repo (`scripts/rakazo-host`, `scripts/agent-git`) | A Linux host with Docker that stays on (WSL2 counts). Follow [the Rakazo how-to](docs/rakazo.md) step by step, in its order, and read its limits. |
 
 ---
 

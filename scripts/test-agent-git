@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Exercise agent-git, the bots' guarded git, through its command line.
+
+The wrapper is linked as `git` into a folder first on the child's path, beside a `python3` that is this
+Python; a stand-in `git` later on the path records its arguments and input and exits with the status a test
+chooses. Refusals are compared word for word with what scripts/agent-guard git --command prints for the
+same words. Flags the check denies are built from parts so this file's own text stays plain.
+"""
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WRAPPER = ROOT / "scripts/agent-git"
+GUARD = ROOT / "scripts/agent-guard"
+FORCE, HARD, NO_VERIFY, SWEEP = "--" + "force", "--" + "hard", "--no-" + "verify", "-" + "A"
+STAND_IN_GIT = """#!{python}
+import json, os, sys
+data = sys.stdin.read()
+with open(os.environ["GIT_STAND_IN_LOG"], "a") as log:
+    log.write(json.dumps({{"argv": sys.argv[1:], "stdin": data}}) + "\\n")
+sys.exit(int(os.environ.get("GIT_STAND_IN_EXIT", "0")))
+"""
+
+
+class AgentGit(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.front = self.wrapper_folder("front", WRAPPER)
+        self.later = self.dir / "later"
+        self.later.mkdir()
+        stand_in = self.later / "git"
+        stand_in.write_text(STAND_IN_GIT.format(python=sys.executable))
+        stand_in.chmod(0o755)
+        self.log = self.dir / "git-calls.jsonl"
+        self.env = {"PATH": os.pathsep.join([str(self.front), str(self.later)]), "GIT_STAND_IN_LOG": str(self.log)}
+
+    def wrapper_folder(self, name, target):
+        """A folder holding `git` linked to `target` and `python3` linked to this Python."""
+        folder = self.dir / name
+        folder.mkdir()
+        (folder / "git").symlink_to(target)
+        (folder / "python3").symlink_to(sys.executable)
+        return folder
+
+    def git(self, *args, stdin="", front=None):
+        return subprocess.run([str((front or self.front) / "git"), *args], input=stdin, capture_output=True, text=True,
+                              env=self.env, cwd=str(self.dir), timeout=60)
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def guard_reason(self, words):
+        check = subprocess.run([sys.executable, str(GUARD), "git", "--command", words], capture_output=True, text=True,
+                               stdin=subprocess.DEVNULL)
+        self.assertEqual(check.returncode, 1, check.stderr)
+        self.assertTrue(check.stderr.startswith("destructive-git guard: "), check.stderr)
+        return check.stderr
+
+    def refused_without_check(self, result):
+        self.assertEqual(result.returncode, 2, result.stderr)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertIn("could not run", lines[0])
+        self.assertEqual(self.calls(), [])
+
+    def test_destructive_commands_are_refused_with_the_guards_own_reason_and_never_reach_git(self):
+        for args in (["push", FORCE, "origin", "main"], ["reset", HARD, "HEAD~1"],
+                     ["commit", NO_VERIFY, "-m", "Save the work"], ["add", SWEEP]):
+            with self.subTest(args=args):
+                result = self.git(*args)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr, self.guard_reason("git " + " ".join(args)))
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.calls(), [])
+
+    def test_the_wrapper_refuses_exactly_what_the_check_refuses_for_the_same_command_typed_in_a_shell(self):
+        table = [["restore", "notes.txt", ":(exclude)x;--staged"], ["commit", "-m", "Notes; switch -C docs"],
+                 ["commit", "-m", "Record two things"], ["commit", "-m", "It's \"done\""],
+                 ["commit", "-m", "first line\nsecond line"], ["push", FORCE, "origin", "main"],
+                 ["reset", HARD, "HEAD~1"], ["commit", NO_VERIFY, "-m", "Save the work"], ["add", SWEEP]]
+        refused = []
+        for args in table:
+            with self.subTest(args=args):
+                if self.log.exists():
+                    self.log.unlink()
+                check = subprocess.run([sys.executable, str(GUARD), "git", "--command", shlex.join(["git"] + args)],
+                                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                self.assertIn(check.returncode, (0, 1), check.stderr)
+                result = self.git(*args)
+                if check.returncode == 1:
+                    refused.append(args[0])
+                    self.assertEqual((result.returncode, result.stderr), (1, check.stderr))
+                    self.assertEqual(self.calls(), [])
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([c["argv"] for c in self.calls()], [args])
+        self.assertEqual(refused, ["restore", "push", "reset", "commit", "add"])
+
+    def test_ordinary_commands_pass_through_with_their_arguments_unchanged(self):
+        commands = [["status"], ["add", "scripts/report.py"], ["commit", "-m", "Record the quarterly numbers"],
+                    ["push", "origin", "main"]]
+        for args in commands:
+            self.assertEqual(self.git(*args).returncode, 0)
+        self.assertEqual([c["argv"] for c in self.calls()], commands)
+
+    def test_input_reaches_git(self):
+        self.git("hash-object", "--stdin", stdin="first line\nsecond line\n")
+        self.assertEqual(self.calls()[0]["stdin"], "first line\nsecond line\n")
+
+    def test_gits_exit_status_comes_back(self):
+        self.env["GIT_STAND_IN_EXIT"] = "7"
+        result = self.git("status")
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_the_wrapper_twice_on_the_path_runs_the_next_git_and_never_itself(self):
+        again = self.wrapper_folder("again", self.front / "git")
+        (self.dir / "git").write_text("#!/bin/sh\nexit 9\n")  # an empty path entry means the cwd: never taken
+        (self.dir / "git").chmod(0o755)
+        self.env["PATH"] = os.pathsep.join([str(self.front), "", str(again), str(self.later)])
+        result = self.git("log", "--oneline")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c["argv"] for c in self.calls()], [["log", "--oneline"]])
+
+    def test_a_relative_path_entry_is_never_searched_for_git(self):
+        (self.dir / "git").write_text("#!/bin/sh\nexit 9\n")
+        (self.dir / "git").chmod(0o755)
+        for entry in (".", "later-relative"):
+            with self.subTest(entry=entry):
+                if entry != ".":
+                    (self.dir / entry).mkdir()
+                    shutil.copy2(str(self.dir / "git"), str(self.dir / entry / "git"))
+                self.env["PATH"] = os.pathsep.join([str(self.front), entry, str(self.later)])
+                result = self.git("status")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([c["argv"] for c in self.calls()][-1:], [["status"]])
+
+    def test_no_other_git_on_the_path_is_a_refusal_without_a_loop(self):
+        self.env["PATH"] = str(self.front)
+        result = self.git("status")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+        self.assertIn("agent-git", result.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def lone_wrapper(self, guard_text=None):
+        """A copy of the wrapper whose folder holds `guard_text` as its check, or no check at all."""
+        folder = self.dir / "lone"
+        folder.mkdir()
+        shutil.copy2(str(WRAPPER), str(folder / "agent-git"))
+        if guard_text is not None:
+            (folder / "agent-guard").write_text(guard_text)
+            (folder / "agent-guard").chmod(0o755)
+        front = self.wrapper_folder("lone-front", folder / "agent-git")
+        self.env["PATH"] = os.pathsep.join([str(front), str(self.later)])
+        return front
+
+    def test_a_missing_check_is_a_refusal(self):
+        self.refused_without_check(self.git("status", front=self.lone_wrapper()))
+
+    def test_a_failing_check_is_a_refusal(self):
+        front = self.lone_wrapper("import sys\nsys.stderr.write('made-up check fault\\n')\nsys.exit(3)\n")
+        self.refused_without_check(self.git("status", front=front))
+
+
+if __name__ == "__main__":
+    unittest.main()

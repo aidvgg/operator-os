@@ -14,6 +14,9 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   onboarding for local standing orders and tracker settings.
 - Custom proposal tables support additional columns and widths. Scope subsections can
   start on a new page, and discussion documents can omit signatures.
+- An optional add-on for a self-hosted Rakazo server: `scripts/rakazo-host` for its settings,
+  first account, checked backups, restore drill and Docker guard, and `scripts/agent-git`, which
+  gives its bots this repo's destructive-git check. Steps and limits in [`docs/rakazo.md`](docs/rakazo.md).
 
 ### Migration
 

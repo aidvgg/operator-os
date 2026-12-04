@@ -1,0 +1,53 @@
+#!/usr/bin/env -S python3 -I
+"""agent-git: the `git` of the bots' computer on a Rakazo server, linked there as `git` ahead of the real one.
+
+It runs the template's own check, scripts/agent-guard git, then becomes the next git on the path with the same
+arguments, input and exit status. A refusal prints the check's reason and exits 1; a check that cannot run, or no
+other git on the path, refuses with exit 2. It holds no rule of its own.
+"""
+import os
+import shlex
+import subprocess
+import sys
+
+ME = os.path.realpath(__file__)
+GUARD = os.path.join(os.path.dirname(ME), "agent-guard")
+
+
+def refuse(text):
+    sys.stderr.write(f"agent-git: {text}\n")
+    return 2
+
+
+def real_git():
+    """The first git on the path that is not this file under any name. A relative entry, such as ., is skipped."""
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = os.path.join(folder, "git")
+        if (os.path.isabs(folder) and os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+                and not os.path.samefile(candidate, ME)):
+            return candidate
+    return None
+
+
+def main(args):
+    # The command as a shell would show it, so the verdict is the check's own for the same command typed there.
+    command = shlex.join(["git"] + args)
+    try:
+        check = subprocess.run([sys.executable, "-I", GUARD, "git", "--command", command], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as error:
+        return refuse(f"the destructive-git check could not run, so the command is refused: {error}")
+    if check.returncode == 1:
+        sys.stderr.write(check.stderr)
+        return 1
+    if check.returncode:
+        return refuse("the destructive-git check could not run, so the command is refused: "
+                      + " ".join(check.stderr.split())[-300:])
+    git = real_git()
+    if git is None:
+        return refuse("no git on the path besides this wrapper, so the command is refused")
+    os.execv(git, ["git"] + args)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
