@@ -6,7 +6,7 @@ arguments, input and exit status. A refusal prints the check's reason and exits 
 other git on the path, refuses with exit 2. It holds no rule of its own.
 """
 import os
-import re
+import shlex
 import subprocess
 import sys
 
@@ -20,17 +20,18 @@ def refuse(text):
 
 
 def real_git():
-    """The first git on the path that is not this file under any name. An empty entry, the cwd, is skipped."""
+    """The first git on the path that is not this file under any name. A relative entry, such as ., is skipped."""
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         candidate = os.path.join(folder, "git")
-        if folder and os.path.isfile(candidate) and os.access(candidate, os.X_OK) and not os.path.samefile(candidate, ME):
+        if (os.path.isabs(folder) and os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+                and not os.path.samefile(candidate, ME)):
             return candidate
     return None
 
 
 def main(args):
-    # The check splits its text on shell separators, so one inside an argument must not hide the words after it.
-    command = " ".join(["git"] + [re.sub(r"[;&|\r\n]", " ", arg) for arg in args])
+    # The command as a shell would show it, so the verdict is the check's own for the same command typed there.
+    command = shlex.join(["git"] + args)
     try:
         check = subprocess.run([sys.executable, "-I", GUARD, "git", "--command", command], stdin=subprocess.DEVNULL,
                                capture_output=True, text=True, timeout=60)

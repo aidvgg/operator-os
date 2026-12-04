@@ -8,6 +8,7 @@ same words. Flags the check denies are built from parts so this file's own text 
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -83,13 +84,28 @@ class AgentGit(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(self.calls(), [])
 
-    def test_a_separator_inside_an_argument_cannot_hide_the_words_after_it(self):
-        for mark in (";", "&", "|", "\n"):
-            with self.subTest(mark=mark):
-                result = self.git("push", "x" + mark, FORCE, "origin", "main")
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertEqual(result.stderr, self.guard_reason(f"git push x {FORCE} origin main"))
-                self.assertEqual(self.calls(), [])
+    def test_the_wrapper_refuses_exactly_what_the_check_refuses_for_the_same_command_typed_in_a_shell(self):
+        table = [["restore", "notes.txt", ":(exclude)x;--staged"], ["commit", "-m", "Notes; switch -C docs"],
+                 ["commit", "-m", "Record two things"], ["commit", "-m", "It's \"done\""],
+                 ["commit", "-m", "first line\nsecond line"], ["push", FORCE, "origin", "main"],
+                 ["reset", HARD, "HEAD~1"], ["commit", NO_VERIFY, "-m", "Save the work"], ["add", SWEEP]]
+        refused = []
+        for args in table:
+            with self.subTest(args=args):
+                if self.log.exists():
+                    self.log.unlink()
+                check = subprocess.run([sys.executable, str(GUARD), "git", "--command", shlex.join(["git"] + args)],
+                                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                self.assertIn(check.returncode, (0, 1), check.stderr)
+                result = self.git(*args)
+                if check.returncode == 1:
+                    refused.append(args[0])
+                    self.assertEqual((result.returncode, result.stderr), (1, check.stderr))
+                    self.assertEqual(self.calls(), [])
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([c["argv"] for c in self.calls()], [args])
+        self.assertEqual(refused, ["restore", "push", "reset", "commit", "add"])
 
     def test_ordinary_commands_pass_through_with_their_arguments_unchanged(self):
         commands = [["status"], ["add", "scripts/report.py"], ["commit", "-m", "Record the quarterly numbers"],
@@ -116,6 +132,19 @@ class AgentGit(unittest.TestCase):
         result = self.git("log", "--oneline")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([c["argv"] for c in self.calls()], [["log", "--oneline"]])
+
+    def test_a_relative_path_entry_is_never_searched_for_git(self):
+        (self.dir / "git").write_text("#!/bin/sh\nexit 9\n")
+        (self.dir / "git").chmod(0o755)
+        for entry in (".", "later-relative"):
+            with self.subTest(entry=entry):
+                if entry != ".":
+                    (self.dir / entry).mkdir()
+                    shutil.copy2(str(self.dir / "git"), str(self.dir / entry / "git"))
+                self.env["PATH"] = os.pathsep.join([str(self.front), entry, str(self.later)])
+                result = self.git("status")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual([c["argv"] for c in self.calls()][-1:], [["status"]])
 
     def test_no_other_git_on_the_path_is_a_refusal_without_a_loop(self):
         self.env["PATH"] = str(self.front)
