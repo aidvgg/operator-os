@@ -1,4 +1,5 @@
-"""Env / provider-key deny logic shared by PreToolUse hooks and remotes.
+"""Env / provider-key command parser, the new half of the union (union.py): it
+runs only when the old checks (legacy_env.py) allow, and only adds denials.
 
 The wrappers load provider keys inside their own process. Agent tools may write
 prose or code that discusses the control, but no tool may target the protected
@@ -20,11 +21,11 @@ but this repo has not adopted it. See .codex/README.md.
 
 Fixtures: scripts/test-git-guard.
 """
-import codecs
 import fnmatch
 import os
 import re
-import shlex
+import stat
+import time
 from urllib.parse import unquote
 
 # GuardDeny / envelope_tool imported below after constants
@@ -51,7 +52,16 @@ class FailClosed(Exception):
     """A command could not be parsed or analyzed; deny, but not as a match."""
 
 
-from .common import GuardDeny, envelope_tool
+# Past this many seconds an evaluation stops and fails closed: the hosts stop a
+# guard hook at 10 seconds, and a hook stopped there has denied nothing.
+# scripts/test-git-guard holds it strictly under the smallest guard timeout the
+# host files set.
+TIME_BUDGET_SECONDS = 5.0
+TOO_LARGE = "too large to check in time; split the command"
+
+
+from .common import GuardDeny, envelope_tool, ShellWord, normalize_shell_quotes, SHELL_SOURCE_WORD, code_sink_texts
+from .git import argument_roles, shell_tokens, shell_commands, command_substitutions, TooLarge
 
 
 def make_deny(detail=None):
@@ -153,14 +163,20 @@ PROTECTED_BASENAMES = (
 )
 PATH_TOKEN = re.compile(
     r"(?<![\w.-])\.env(?:\.[\w.-]+)?\b", re.IGNORECASE)
-SIMPLE_SHELL_VARIABLE = re.compile(
-    r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)")
-BRACED_SHELL_VARIABLE = re.compile(r"\$\{([^{}]*)\}")
-ANSI_C_QUOTE = re.compile(r"\$'((?:\\.|[^'])*)'")
-LOCALE_QUOTE = re.compile(r'\$"((?:\\.|[^"])*)"')
+# The two passes of normalize_shell_variables: a braced form that is more than
+# a bare name (an operator such as ${X:-y}), then the plain forms $X and ${X},
+# which name the same variable and so take the same value.
+BRACED_OPERATOR_VARIABLE = re.compile(r"\$\{(?![A-Za-z_][A-Za-z0-9_]*\})([^{}]*)\}")
+PLAIN_SHELL_VARIABLE = re.compile(
+    r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*|[0-9]+))")
+# NAME=value. A wholly quoted value loses its quotes; any other value keeps the
+# quoted parts it holds, and a quote it never closes is not part of it, so the
+# NAME=$NAME inside `echo "NAME=$NAME"` does not swallow the closing quote (if it
+# did, every such echo would fail closed as unbalanced quoting).
 SHELL_ASSIGNMENT = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)="
-    r"(?:'([^']*)'|\"([^\"]*)\"|([^\s;&|()]*))")
+    r"(?:'([^']*)'(?=[\s;&|()]|$)|\"([^\"]*)\"(?=[\s;&|()]|$)"
+    r"|((?:[^\s;&|()'\"]|'[^']*'|\"[^\"]*\")*))")
 PARAMETER_ALTERNATIVE = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*)(:?[-+=?])(.*)$", re.DOTALL)
 BRACE_GROUP = re.compile(r"\{([^{}]*,[^{}]*)\}")
@@ -194,6 +210,7 @@ CONTENT_FIELDS = {
     "bash": {"description"},
     "edit": {"new_string", "old_string"},
     "grep": {"pattern"},
+    "monitor": {"description"},
     "notebookedit": {"new_source"},
     "powershell": {"description"},
     "task": {"description", "prompt"},
@@ -206,11 +223,126 @@ GLOB_FIELDS = {
     "file_glob", "file_globs", "files_glob", "glob", "globs",
     "include", "includes", "pattern", "patterns", "selector", "selectors",
 }
+SHELL_OPERATOR_CHARS = frozenset(";&|()")
 
 
 def path_token_hits(value):
     """Return True when a target-shaped string directly names the file class."""
     return bool(PATH_TOKEN.search(unquote(value).replace("\\", "/")))
+
+
+# Filled per evaluation (check_env_command / check_env_tool reset it): resolved
+# paths, the resolved protected set, the candidates below
+# each directory, and the deadline. Existence can change between calls.
+_EVALUATION = {}
+LINK_HOPS = 40
+
+
+def start_budget():
+    _EVALUATION["deadline"] = time.monotonic() + TIME_BUDGET_SECONDS
+
+
+def spend():
+    """Fail closed once the evaluation has run past its time budget."""
+    deadline = _EVALUATION.get("deadline")
+    if deadline is not None and time.monotonic() > deadline:
+        raise FailClosed(TOO_LARGE)
+
+
+def under_proc(path):
+    return path == "/proc" or path.startswith("/proc/")
+
+
+def real_path(path):
+    """os.path.realpath for an existing absolute path, walked by hand so it never
+    enters /proc (there a path names this guard's process, not the caller's).
+
+    None when the path is relative, a component is missing or unreadable, a link
+    chain loops or runs past LINK_HOPS, or the walk would enter /proc. Errors are
+    never matches: this only ever makes the guard deny more on a real hit.
+    """
+    memo = _EVALUATION.setdefault("real", {})
+    if path in memo:
+        return memo[path]
+    result = None
+    if isinstance(path, str) and os.path.isabs(path) and "\x00" not in path:
+        pending = [part for part in path.split("/") if part]
+        resolved, hops, result = "/", 0, "/"
+        while pending:
+            part = pending.pop(0)
+            if part == ".":
+                continue
+            if part == "..":
+                resolved = os.path.dirname(resolved)
+                continue
+            candidate = os.path.join(resolved, part)
+            if under_proc(candidate):
+                result = None
+                break
+            try:
+                info = os.lstat(candidate)
+                target = os.readlink(candidate) if stat.S_ISLNK(info.st_mode) else None
+            except (OSError, ValueError):
+                result = None
+                break
+            if target is None:
+                resolved = candidate
+                continue
+            hops += 1
+            if hops > LINK_HOPS:
+                result = None
+                break
+            if target.startswith("/"):
+                resolved = "/"
+            pending[:0] = [item for item in target.split("/") if item]
+        else:
+            result = resolved
+    memo[path] = result
+    return result
+
+
+def looks_like_path(value):
+    """Cheap filter before resolving: a word that could name a file on disk."""
+    return (isinstance(value, str) and 0 < len(value) <= 4096
+            and not value.startswith("-") and "\x00" not in value and "\n" not in value
+            and "://" not in value and "$" not in value and "`" not in value
+            and not any(meta in value for meta in GLOB_META)
+            and not set(value) <= SHELL_OPERATOR_CHARS)
+
+
+def linked_targets():
+    """Case-folded resolved spellings of the protected files that exist."""
+    key = "targets"
+    if key not in _EVALUATION:
+        found = set()
+        for path in protected_paths():
+            resolved = real_path(path)
+            if resolved is not None:
+                found.add(resolved.casefold())
+        _EVALUATION[key] = frozenset(found)
+    return _EVALUATION[key]
+
+
+def resolves_through_link(value, scopes):
+    """True when an existing path lands through its symlinks on a protected file."""
+    if not looks_like_path(value):
+        return False
+    targets = linked_targets()
+    if not targets:
+        return False
+    for scope in scopes:
+        expanded = expand_shell_tilde(value, scope)
+        if expanded is None:
+            continue
+        if not os.path.isabs(expanded):
+            base = real_path(scope) if os.path.isabs(scope) else None
+            if base is None:
+                continue
+            expanded = os.path.join(base, expanded)
+        resolved = real_path(expanded)
+        if resolved is not None and resolved.casefold() in targets:
+            return True
+    return False
 
 
 def expand_braces(value):
@@ -236,22 +368,41 @@ def expand_braces(value):
 
 
 def protected_paths():
-    return [os.path.join(root, name)
-            for root in PROTECTED_ROOTS
-            for name in PROTECTED_BASENAMES]
+    """Every protected path as spelled, fixed for one evaluation."""
+    cached = _EVALUATION.get("protected")
+    if cached is None:
+        cached = tuple(os.path.join(root, name)
+                       for root in PROTECTED_ROOTS
+                       for name in PROTECTED_BASENAMES)
+        _EVALUATION["protected"] = cached
+    return cached
+
+
+def protected_real_paths():
+    """(resolved spelling, its case-folded form) for every protected path, worked
+    out once per evaluation: resolving all of them again for every glob word and
+    every directory was most of a large command's cost."""
+    cached = _EVALUATION.get("protected_real")
+    if cached is None:
+        cached = tuple((real, real.casefold())
+                       for real in (os.path.realpath(path) for path in protected_paths()))
+        _EVALUATION["protected_real"] = cached
+    return cached
 
 
 def scoped_candidates(scope, cwd, allow_parent=False):
     """Return protected path spellings reachable below a selector scope."""
-    base = scope or cwd or PROJECT_ROOT
+    memo = _EVALUATION.setdefault("scoped", {})
+    key = (scope, cwd, allow_parent)
+    if key in memo:
+        return memo[key]
+    base = os.path.expanduser(scope or cwd or PROJECT_ROOT)
     if not os.path.isabs(base):
         base = os.path.join(cwd or PROJECT_ROOT, base)
     base = os.path.realpath(os.path.normpath(base))
+    base_cmp = base.casefold()
     candidates = []
-    for protected in protected_paths():
-        protected = os.path.realpath(protected)
-        base_cmp = base.casefold()
-        protected_cmp = protected.casefold()
+    for protected, protected_cmp in protected_real_paths():
         try:
             common = os.path.commonpath((base_cmp, protected_cmp))
             inside = common == base_cmp
@@ -262,6 +413,7 @@ def scoped_candidates(scope, cwd, allow_parent=False):
             candidates.append(relative)
             if inside:
                 candidates.extend(("./" + relative, os.path.basename(protected)))
+    memo[key] = candidates
     return candidates
 
 
@@ -287,8 +439,14 @@ def normalize_glob_dot_segments(pattern):
     return normalized or "."
 
 
-def glob_hits(pattern, scope=None, cwd=None):
-    """Resolve a path selector against the protected names without listing files."""
+def glob_hits(pattern, scope=None, cwd=None, shell=False, dotglob=False):
+    """Resolve a path selector against the protected names without listing files.
+
+    shell marks a word the shell may expand. Unless dotglob says the command
+    turns dot globbing on, a glob made only of wildcards does not match a name
+    that starts with a dot there (dotless_matcher). A literal directory part
+    that runs through a symlink is resolved too (through_linked_prefix)."""
+    spend()
     pattern = unquote(pattern).strip().strip("'\"").replace("\\", "/")
     if not pattern or pattern.startswith("!"):
         return False
@@ -302,6 +460,7 @@ def glob_hits(pattern, scope=None, cwd=None):
     candidates = ([(path.replace(os.sep, "/")) for path in protected_paths()]
                   if os.path.isabs(pattern)
                   else scoped_candidates(scope, cwd, allow_parent))
+    dotless = shell and not dotglob
     for expanded in expansions:
         normalized = normalize_glob_dot_segments(expanded)
         if normalized is None:
@@ -309,10 +468,92 @@ def glob_hits(pattern, scope=None, cwd=None):
         lowered = normalized.lower()
         if path_token_hits(normalized):
             return True
-        if any(fnmatch.fnmatchcase(candidate.lower(), lowered)
-               for candidate in candidates):
+        if selects(lowered, candidates, dotless):
+            return True
+        if through_linked_prefix(normalized, scope, cwd, dotless):
             return True
     return False
+
+
+WILDCARD_ONLY = re.compile(r"(?:\*+|\?|\[[!^]?\]?[^\]]*\])+")
+WILDCARD_PIECE = re.compile(r"\*+|\?|\[[!^]?\]?[^\]]*\]")
+
+
+def dotless_matcher(pattern):
+    """A regex for a glob made only of wildcards (`*`, `?*`, `*/*`, `[a-z]*`):
+    it matches as fnmatch does, a `*` crossing `/` included, except that the
+    wildcard that starts a component never matches a leading dot. bash and zsh
+    expand such a word without the dot names unless dotglob (zsh GLOB_DOTS) is
+    on, and a bracket expression never matches that dot either (so `ls *` and
+    `du -sh *` are not read as `.env*` reads). None for any
+    other glob, which keeps fnmatch's conservative match."""
+    components = [component for component in pattern.split("/") if component]
+    if not components or not all(WILDCARD_ONLY.fullmatch(part) for part in components):
+        return None
+    translated = []
+    for component in components:
+        pieces = ["(?!\\.)"]
+        for piece in WILDCARD_PIECE.findall(component):
+            if piece.startswith("*"):
+                pieces.append(".*")
+            elif piece == "?":
+                pieces.append(".")
+            else:
+                body = piece[1:-1]
+                negated = body[:1] in ("!", "^")
+                body = body[1:] if negated else body
+                if not body:
+                    return None
+                pieces.append("[%s%s]" % ("^" if negated else "", "".join(
+                    char if char == "-" else re.escape(char) for char in body)))
+        translated.append("".join(pieces))
+    try:
+        return re.compile(("/" if pattern.startswith("/") else "") + "/".join(translated),
+                          re.DOTALL)
+    except re.error:
+        return None
+
+
+def selects(lowered, candidates, dotless):
+    """True when a lowered glob matches a candidate spelling; with dotless, a glob
+    made only of wildcards is matched the way a shell expands it (dotless_matcher)."""
+    matcher = dotless_matcher(lowered) if dotless else None
+    if matcher is not None:
+        return any(matcher.fullmatch(candidate.lower()) for candidate in candidates)
+    return any(fnmatch.fnmatchcase(candidate.lower(), lowered) for candidate in candidates)
+
+
+def through_linked_prefix(normalized, scope, cwd, dotless):
+    """True when a glob's literal directory part lands, through its symlinks, on a
+    directory where the rest of the glob selects a protected path.
+
+    Resolving only whole path words, and never a glob word, would allow a glob
+    through a linked directory."""
+    components = normalized.split("/")
+    literal = []
+    for component in components:
+        if any(meta in component for meta in GLOB_META):
+            break
+        literal.append(component)
+    if not literal or len(literal) == len(components):
+        return False
+    rest = "/".join(components[len(literal):])
+    if normalized.startswith("/"):
+        start = "/".join(literal) or "/"
+    else:
+        base = os.path.expanduser(scope or cwd or PROJECT_ROOT)
+        if not os.path.isabs(base):
+            base = os.path.join(cwd or PROJECT_ROOT, base)
+        start = os.path.join(base, *literal)
+    if start.startswith("~"):
+        start = os.path.expanduser(start)
+    if not os.path.isabs(start):
+        return False
+    start = os.path.normpath(start)
+    landed = real_path(start)
+    if landed is None or landed == start:
+        return False
+    return selects(rest.lower(), scoped_candidates(landed, landed), dotless)
 
 
 def normalize_posix_glob(pattern):
@@ -335,49 +576,113 @@ def shell_glob_forms(token):
     return forms
 
 
-def shell_selector_is_negative(token):
-    """Return True for ripgrep-style selector arguments that exclude paths."""
-    if token.startswith("!"):
-        return True
-    if token.startswith("-g") and len(token) > 2:
-        return token[2:].startswith("!")
-    if token.startswith("--glob="):
-        return token.split("=", 1)[1].startswith("!")
-    return False
-
-
 def shell_assignments(command):
-    """Collect literal assignments visible in the same shell envelope."""
+    """Collect literal assignments visible in the same shell envelope.
+
+    HOME also carries the real home directory, so `$HOME/...` resolves to the
+    secrets file under the home as well as to the empty-prefix spelling. A value that
+    refers to its own variable is resolved against the variable's other values
+    (resolve_self_references). Returns None past the variant cap.
+    """
     values = {}
+    home = os.path.expanduser("~")
+    if os.path.isabs(home):
+        values["HOME"] = [home]
     for match in SHELL_ASSIGNMENT.finditer(command):
         value = next((group for group in match.groups()[1:]
                       if group is not None), "")
         bucket = values.setdefault(match.group(1), [])
         if value not in bucket:
             bucket.append(value)
+    for name in list(values):
+        values[name] = resolve_self_references(name, values[name])
+        if values[name] is None:
+            return None
     return values
 
 
-def normalize_shell_quotes(command):
-    """Normalize bounded Bash dollar-quotes before token concatenation."""
-    normalized = command
-    for _ in range(64):
-        matches = [match for match in (
-            ANSI_C_QUOTE.search(normalized), LOCALE_QUOTE.search(normalized))
-                   if match is not None]
-        if not matches:
-            return normalized
-        match = min(matches, key=lambda item: item.start())
-        content = match.group(1)
-        try:
-            replacement = content
-            if match.re is ANSI_C_QUOTE and "\\" in content:
-                replacement = codecs.decode(
-                    content.encode("utf-8"), "unicode_escape")
-        except (UnicodeDecodeError, ValueError):
+def resolve_self_references(name, values):
+    """Give each self-referencing value (X=$X:/x, X=${X}y, X=${X:-y}) the values X can hold before it.
+
+    The shell reads the previous value there, so it is not a loop, but substituted as
+    written it grew on every pass until the guard failed closed (PATH=$PATH:/x cmd).
+    Assignment order is not tracked: every value X is given without a self-reference,
+    plus the unknown empty value, counts as a possible previous one, and a chain of
+    self-references is followed for as many links as it has. So a key-file name built
+    up across assignments is still found. Returns None past the 64-value cap.
+
+    An operator form reads that previous value through its operator (read_prior), so
+    X=${X:-/tmp} is /tmp or what X held, instead of re-inserting itself on every
+    pass and failing closed as "too complex". An operator word that names X again
+    (X=${X:-$X}) is not followed: that raises FailClosed as an unresolvable expansion,
+    never as a key-file match.
+    """
+    escaped = re.escape(name)
+    plain = re.compile(r"\$(?:\{%s\}|%s(?![A-Za-z0-9_]))" % (escaped, escaped))
+    operator = re.compile(r"\$\{%s(:?[-+=?])([^{}]*)\}" % escaped)
+    chained = [value for value in values if plain.search(value) or operator.search(value)]
+    if not chained:
+        return values
+    for value in chained:
+        for found in operator.finditer(value):
+            if plain.search(found.group(2)):
+                raise FailClosed("unresolvable expansion: %s is assigned from %s, whose "
+                                 "word names %s again" % (name, found.group(0), name))
+    fixed = [value for value in values if value not in chained]
+    known = unique(fixed + [""])
+    for _ in chained:
+        grown = list(known)
+        for value in chained:
+            for prior in known:
+                reads = read_prior(value, plain, operator, prior)
+                if reads is None:
+                    return None
+                grown.extend(reads)
+        grown = unique(grown)
+        if len(grown) > 64:
             return None
-        normalized = (normalized[:match.start()] + replacement
-                      + normalized[match.end():])
+        if grown == known:
+            break
+        known = grown
+    return [value for value in known if value or "" in fixed]
+
+
+def operator_reads(operator, word, prior):
+    """What ${X<operator>word} reads when X held prior; "" stands for unset or empty.
+
+    :- and := give prior, or word when it is empty; - and = give prior, or word or ""
+    (unset and set-but-empty both read as ""); :+ gives word, or "" when it is empty;
+    + gives word, or word or "" when it is empty; :? and ? give prior.
+    """
+    if operator in (":-", ":="):
+        return [prior] if prior else [word]
+    if operator in ("-", "="):
+        return [prior] if prior else ["", word]
+    if operator == ":+":
+        return [word] if prior else [""]
+    if operator == "+":
+        return [word] if prior else ["", word]
+    return [prior]
+
+
+def read_prior(value, plain, operator, prior):
+    """Every text value can take when its variable held prior before the assignment."""
+    texts = [value]
+    for _ in range(16):
+        expanded, changed = [], False
+        for text in texts:
+            found = operator.search(text)
+            if found is None:
+                expanded.append(text)
+                continue
+            changed = True
+            for choice in operator_reads(found.group(1), found.group(2), prior):
+                expanded.append(text[:found.start()] + choice + text[found.end():])
+        texts = unique(expanded)
+        if len(texts) > 64:
+            return None
+        if not changed:
+            return unique(plain.sub(lambda _found: prior, text) for text in texts)
     return None
 
 
@@ -398,10 +703,19 @@ def braced_replacements(inner, assignments):
     return unique(present + [fallback])
 
 
-def expand_variable_matches(values, pattern, replacements):
-    """Expand one variable occurrence per pass with a strict variant cap."""
+def expand_variable_matches(values, pattern, replacements, key=None):
+    """Expand one variable reference per pass with a strict variant cap.
+
+    Every occurrence with the same key (by default the reference as written)
+    takes the same value within a variant, so the variant count grows with the
+    distinct references in a command, not with how often one is used. If each
+    occurrence branched on its own, seven uses of one variable would make 2**7
+    variants, and a harmless command would fail closed.
+    """
+    key = key or (lambda found: found.group(0))
     current = values
     for _ in range(16):
+        spend()
         changed = False
         expanded = []
         for value in current:
@@ -410,9 +724,11 @@ def expand_variable_matches(values, pattern, replacements):
                 expanded.append(value)
                 continue
             changed = True
+            reference = key(match)
             for replacement in replacements(match):
-                expanded.append(value[:match.start()] + replacement
-                                + value[match.end():])
+                expanded.append(pattern.sub(
+                    lambda found: (replacement if key(found) == reference
+                                   else found.group(0)), value))
         current = unique(expanded)
         if len(current) > 64:
             return None
@@ -421,17 +737,28 @@ def expand_variable_matches(values, pattern, replacements):
     return None
 
 
+def plain_variable_name(match):
+    return match.group(1) or match.group(2)
+
+
 def normalize_shell_variables(command):
-    """Expand bounded assignment and parameter alternatives conservatively."""
+    """Expand bounded assignment and parameter alternatives conservatively.
+
+    Operator forms go first, each as written. Then $X and ${X} are one name and
+    take one value per variant, so a command pays for each variable once.
+    """
     assignments = shell_assignments(command)
+    if assignments is None:
+        return None
     variants = expand_variable_matches(
-        [command], BRACED_SHELL_VARIABLE,
+        [command], BRACED_OPERATOR_VARIABLE,
         lambda match: braced_replacements(match.group(1), assignments))
     if variants is None:
         return None
     return expand_variable_matches(
-        variants, SIMPLE_SHELL_VARIABLE,
-        lambda match: unique(assignments.get(match.group(0)[1:], []) + [""]))
+        variants, PLAIN_SHELL_VARIABLE,
+        lambda match: unique(assignments.get(plain_variable_name(match), []) + [""]),
+        key=plain_variable_name)
 
 
 # A heredoc operator: optional fd digits, `<<`, optional `-`, optional space,
@@ -467,11 +794,19 @@ def strip_quoted_heredoc_bodies(command):
     index = 0
     total = len(lines)
     while index < total:
+        spend()
         line = lines[index]
         out.append(line)
         index += 1
         heredocs = []
-        for match in HEREDOC_OP.finditer(line):
+        matches = list(HEREDOC_OP.finditer(line))
+        if not matches:
+            continue
+        syntax = SHELL_SOURCE_WORD.sub(lambda found: re.sub(r"[^\n]", " ", found.group(0)),
+                                       "\n".join(out + lines[index:])).split("\n")[len(out) - 1]
+        for match in matches:
+            if syntax[match.start()] != "<":
+                continue
             dash = bool(match.group(1))
             quoted_delim = match.group(2) or match.group(3) or match.group(4)
             if quoted_delim is not None:
@@ -498,12 +833,6 @@ def strip_quoted_heredoc_bodies(command):
     return "\n".join(out)
 
 
-def shell_tokens(command):
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()")
-    lexer.whitespace_split = True
-    return list(lexer)
-
-
 def expand_shell_tilde(value, current):
     """Resolve literal home/current-directory tildes without shell execution."""
     if value == "~+" or value.startswith("~+/"):
@@ -517,10 +846,17 @@ def expand_shell_tilde(value, current):
     return value
 
 
-def shell_scopes(tokens):
-    """Track literal cd targets conservatively across one shell envelope."""
-    scopes = [PROJECT_ROOT]
-    current = PROJECT_ROOT
+def shell_scopes(tokens, cwd=None):
+    """Track literal cd targets conservatively across one shell envelope.
+
+    Relative words resolve against the envelope's cwd and against the project
+    root, and against every literal cd target seen, whatever its position. A
+    directory named twice (`cd pkg && ... && cd ..` in a loop) is one scope."""
+    cwd = cwd or PROJECT_ROOT
+    if not os.path.isabs(cwd):
+        cwd = os.path.join(PROJECT_ROOT, cwd)
+    current = settle(cwd)
+    scopes = unique([current, PROJECT_ROOT])
     for index, token in enumerate(tokens[:-1]):
         if token not in {"cd", "pushd"}:
             continue
@@ -542,55 +878,122 @@ def shell_scopes(tokens):
         target = expand_shell_tilde(target, current)
         if target is None:
             return None
-        current = os.path.realpath(
+        current = settle(
             target if os.path.isabs(target) else os.path.join(current, target))
         scopes.append(current)
-    return scopes
+    return unique(scopes)
 
 
-def shell_command_hits(command):
-    """Scan direct paths and globs after bounded expansion normalization."""
-    command = strip_quoted_heredoc_bodies(command)
-    quote_normalized = normalize_shell_quotes(command)
+def settle(path):
+    """A directory's resolved spelling (real_path), or its normalized one when it
+    does not exist or sits in /proc."""
+    return real_path(path) or os.path.normpath(path)
+
+
+# Turns dot globbing on, so a bare `*` may expand to `.env*`: bash's dotglob
+# and GLOBIGNORE, zsh's GLOB_DOTS (checked with underscores taken out, since zsh
+# ignores them and case in option names), and a zsh glob qualifier (`*(D)`).
+DOT_GLOBBING = re.compile(r"dotglob|globdots|globignore|[*?\]]\(", re.IGNORECASE)
+
+
+def dot_globbing(command):
+    return bool(DOT_GLOBBING.search(command.replace("_", "")))
+
+
+def shell_command_hits(command, cwd=None):
+    """Scan direct paths and globs after bounded expansion normalization.
+
+    Every word that exists on disk is checked again where its symlinks land.
+
+    Each variable variant is split into words again, but a word is checked only
+    once for each set of directories, however many variants repeat
+    it (checking every repeat took 12 to 13 s for a 22 KB provisioning heredoc
+    with 200 cd targets)."""
+    spend()
+    argv = isinstance(command, (list, tuple))
+    sink_texts = [] if argv else code_sink_texts(command, cwd, budget=spend)[0]
+    command = command if argv else strip_quoted_heredoc_bodies(command)
+    quote_normalized = "" if argv else normalize_shell_quotes(command)
     if quote_normalized is None:
         raise FailClosed("malformed shell quoting")
-    normalized_variants = normalize_shell_variables(quote_normalized)
+    dotted = dot_globbing(quote_normalized)
+    normalized_variants = [command] if argv else normalize_shell_variables(quote_normalized)
     if normalized_variants is None:
         raise FailClosed("command too complex to analyze")
+    normalized_variants.extend(sink_texts)
+    checked, scope_ids = set(), {}
     for normalized in normalized_variants:
+        spend()
         try:
-            tokens = shell_tokens(normalized)
+            tokens = [ShellWord(word, "") for word in normalized] if argv else shell_tokens(normalized)
+            commands, _here, shapes = shell_commands(tokens)
         except ValueError:
             raise FailClosed("command could not be parsed (unbalanced quoting)")
-        scopes = shell_scopes(tokens)
+        scopes = shell_scopes(tokens, cwd)
         if scopes is None:
             raise FailClosed("could not resolve a directory change")
-        for token in tokens:
-            expansions = expand_braces(token)
-            if expansions is None:
-                raise FailClosed("command too complex to analyze")
-            for expanded in expansions:
-                if (path_token_hits(expanded)
-                        and not shell_selector_is_negative(expanded)):
+        scope_id = scope_ids.setdefault(tuple(scopes), len(scope_ids))
+        # Also as this variant spells it, and with quotes off (`shopt -s dot''glob`).
+        dotglob = dotted or dot_globbing(" ".join(tokens))
+        paths = []
+        pending = [(words, shape, commands) for words, shape in zip(commands, shapes)]
+        for words, shape, context in pending:
+            spend()
+            paths.extend(shape.outs)
+            paths.extend(path for kind, path in shape.ins if kind == "file")
+            roles = argument_roles(words)
+            for at, (kind, ids) in shape.subs.items():
+                if (roles[at][0] != "data" or kind == "redirect") and kind in (
+                        "$(", "`", "redirect"):
+                    paths.extend(word for ident in ids for word in context[ident]
+                                 if context[ident] and os.path.basename(context[ident][0])
+                                 in ("echo", "printf"))
+            for token, (role, value) in zip(words, roles):
+                if role == "data":
+                    pending.extend(command_substitutions(token))
+                else:
+                    paths.append(value)
+        for token in paths:
+            key = (token, scope_id, dotglob)
+            if key not in checked:
+                checked.add(key)
+                if shell_token_hits(token, scopes, dotglob):
                     return True
-                for form in shell_glob_forms(expanded):
-                    if any(meta in form for meta in GLOB_META):
-                        for scope in scopes:
-                            tilde_form = expand_shell_tilde(form, scope)
-                            if tilde_form is None or glob_hits(
-                                    tilde_form, scope, scope):
-                                return True
     return False
 
 
-def patch_hits(command):
+def shell_token_hits(token, scopes, dotglob):
+    """True when one shell word names, selects or resolves to a protected path
+    from any of the scopes."""
+    spend()
+    expansions = expand_braces(token)
+    if expansions is None:
+        raise FailClosed("command too complex to analyze")
+    for expanded in expansions:
+        if path_token_hits(expanded):
+            return True
+        for form in shell_glob_forms(expanded):
+            if resolves_through_link(form, scopes):
+                return True
+            if any(meta in form for meta in GLOB_META):
+                for scope in scopes:
+                    tilde_form = expand_shell_tilde(form, scope)
+                    if tilde_form is None or glob_hits(
+                            tilde_form, scope, scope, shell=True, dotglob=dotglob):
+                        return True
+    return False
+
+
+def patch_hits(command, cwd=None):
     """Scan target headers only, failing closed on unknown patch grammar."""
     targets = [target.strip() for target in PATCH_HEADER.findall(command)]
     headerish = PATCH_HEADERISH.findall(command)
     unknown = any(verb.strip().lower() not in PATCH_VERBS for verb, _ in headerish)
     if unknown or not targets:
-        return path_token_hits(command) or shell_command_hits(command)
-    return any(path_token_hits(target) for target in targets)
+        return path_token_hits(command) or shell_command_hits(command, cwd)
+    scopes = [cwd or PROJECT_ROOT]
+    return any(path_token_hits(target) or resolves_through_link(target, scopes)
+               for target in targets)
 
 
 def field_is_glob(tool_name, key):
@@ -606,17 +1009,21 @@ def field_is_path(key):
 
 
 def scan(node, tool_name, scope, cwd, key=None, depth=0):
-    """Scan target-shaped leaves and map keys, never known content fields."""
+    """Scan target-shaped leaves and map keys, never known content fields.
+
+    Every target leaf that exists on disk is checked again where its symlinks land."""
     if depth > 32:
-        return True
+        raise FailClosed("tool input nests deeper than 32 levels")
     selector_field = (key == "command" or field_is_glob(tool_name, key or "")
                       or field_is_path(key or ""))
     if selector_field and not isinstance(node, (str, list, tuple)):
-        return True
+        raise FailClosed("selector %s is not a string or list of strings" % key)
+    scopes = [cwd or PROJECT_ROOT]
     if isinstance(node, dict):
         for child_key, child in node.items():
             child_key_text = str(child_key)
-            if path_token_hits(child_key_text):
+            if (path_token_hits(child_key_text)
+                    or resolves_through_link(child_key_text, scopes)):
                 return True
             if scan(child, tool_name, scope, cwd,
                     child_key_text.lower(), depth + 1):
@@ -625,8 +1032,8 @@ def scan(node, tool_name, scope, cwd, key=None, depth=0):
     if isinstance(node, (list, tuple)):
         if key == "command":
             if not all(isinstance(item, str) for item in node):
-                return True
-            return shell_command_hits(" ".join(node))
+                raise FailClosed("command argv contains a non-string member")
+            return shell_command_hits(node, cwd)
         return any(scan(child, tool_name, scope, cwd, key, depth + 1)
                    for child in node)
     if not isinstance(node, str):
@@ -634,47 +1041,61 @@ def scan(node, tool_name, scope, cwd, key=None, depth=0):
     if key in CONTENT_FIELDS.get(tool_name, set()):
         return False
     if key == "command":
-        return patch_hits(node) if tool_name == "apply_patch" else shell_command_hits(node)
+        if tool_name == "apply_patch":
+            return patch_hits(node, cwd)
+        return shell_command_hits(node, cwd)
     if field_is_glob(tool_name, key or ""):
         return glob_hits(node, scope, cwd)
+    if resolves_through_link(node, scopes):
+        return True
     return path_token_hits(node)
 
 
+def check_env_command(command, project_root=None, cwd=None):
+    """Return GuardDeny if a shell command string is denied, else None.
 
-def check_env_command(command, project_root=None):
-    """Return GuardDeny if a shell command string is denied, else None."""
+    Relative words resolve against cwd (default: the project root)."""
+    _EVALUATION.clear()
     if project_root is not None:
         bind_project_root(project_root)
     if PROTECTED_ROOTS_ERROR:
         return make_deny("malformed Git metadata, failing closed")
+    start_budget()
     try:
-        if shell_command_hits(command):
+        if shell_command_hits(command, cwd):
             return make_deny()
-    except FailClosed as failure:
+    except (FailClosed, TooLarge) as failure:
         return make_deny(str(failure) + ", failing closed")
     except Exception:
         return make_deny("internal error, failing closed")
+    finally:
+        _EVALUATION.pop("deadline", None)
     return None
 
 
 def check_env_tool(tool_name, tool_input, project_root=None, cwd=None):
     """Return GuardDeny if a tool name+input envelope is denied, else None."""
+    _EVALUATION.clear()
     if project_root is not None:
         bind_project_root(project_root)
     if PROTECTED_ROOTS_ERROR:
         return make_deny("malformed Git metadata, failing closed")
     if not isinstance(tool_name, str) or not isinstance(tool_input, dict):
         return make_deny("malformed hook input, failing closed")
+    start_budget()
     if cwd is None:
         cwd = PROJECT_ROOT
     scope = tool_input.get("path") if isinstance(tool_input.get("path"), str) else cwd
+    tool = tool_name.strip().lower()
     try:
-        if scan(tool_input, tool_name.strip().lower(), scope, cwd):
+        if scan(tool_input, tool, scope, cwd):
             return make_deny()
-    except FailClosed as failure:
+    except (FailClosed, TooLarge) as failure:
         return make_deny(str(failure) + ", failing closed")
     except Exception:
         return make_deny("internal error, failing closed")
+    finally:
+        _EVALUATION.pop("deadline", None)
     return None
 
 

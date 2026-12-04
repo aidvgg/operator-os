@@ -169,6 +169,20 @@ class AgentGit(unittest.TestCase):
     def test_a_missing_check_is_a_refusal(self):
         self.refused_without_check(self.git("status", front=self.lone_wrapper()))
 
+    def test_the_check_judges_the_command_in_the_callers_folder(self):
+        front = self.lone_wrapper("import json, os, sys\nwith open(os.environ['CHECK_ARGS_LOG'], 'w') as log:\n"
+                                  "    json.dump(sys.argv[1:], log)\n")
+        record, work = self.dir / "check-args.json", self.dir / "work"
+        work.mkdir()
+        self.env["CHECK_ARGS_LOG"] = str(record)
+        result = subprocess.run([str(front / "git"), "status"], capture_output=True, text=True, env=self.env,
+                                cwd=str(work), timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        argv = json.loads(record.read_text())
+        self.assertIn("--cwd", argv)
+        self.assertEqual(argv[argv.index("--cwd") + 1], os.path.realpath(str(work)))
+        self.assertEqual([c["argv"] for c in self.calls()], [["status"]])
+
     def test_a_failing_check_is_a_refusal(self):
         front = self.lone_wrapper("import sys\nsys.stderr.write('made-up check fault\\n')\nsys.exit(3)\n")
         self.refused_without_check(self.git("status", front=front))

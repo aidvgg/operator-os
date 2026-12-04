@@ -11,20 +11,84 @@ Usage:
   scripts/agent-guard env --path '<path>'
   scripts/agent-guard git --command '<shell>'
 
-Optional:
+Optional, before or after the surface name:
   --root <repo>   project root for env path resolution (default: repo of this script)
-"""
-from __future__ import annotations
+  --cwd <dir>     directory the command runs in, where a relative path is looked up
+                  (default: this process's working directory), as a hook's envelope cwd
 
-import argparse
+Every check takes the same cwd, so `env --command`, `env --path` and `git --command`
+agree with each other and with the hooks for a relative path.
+"""
+# --- boot: the same lines in each guard and agent entry script (scripts/test-git-guard) ---
+# A pipe planted as a module's cached bytecode in an in-tree __pycache__ hangs every import of that
+# module, so a guard hook runs into its host's timeout and denies nothing. With only modules Python
+# has already loaded (a shared helper would be read through that same cache), the cache moves to a
+# private folder or nowhere, this script's folder leaves sys.path, and a repo package loads by path,
+# so nothing planted in the clone stands in for a standard module.
 import os
+import stat
 import sys
 
-_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-sys.path.insert(0, os.path.join(_ROOT, "scripts", "lib"))
 
-from agent_guards.env import check_env_command, check_env_tool  # noqa: E402
-from agent_guards.git import check_git_command  # noqa: E402
+def _boot_cache():
+    """~/.cache/operator-os/pycache ($XDG_CACHE_HOME when set and absolute), made 0700 and used
+    only as a real folder of this user's own. Anything else, a link included, turns the cache off:
+    /dev/null, where every path fails at once, so each import compiles from source. Silent, since
+    what these scripts print is their answer."""
+    # POSIX ownership bits cannot authenticate a Windows cache directory.
+    if os.name == "nt":
+        sys.dont_write_bytecode = True
+        return os.devnull
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    base = base if os.path.isabs(base) else os.path.join(os.path.expanduser("~"), ".cache")
+    folder = os.path.join(base, "operator-os", "pycache")
+    try:
+        if not os.path.isabs(folder):  # no home folder to name: never one relative to the cwd
+            raise OSError("no home folder")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        info = os.lstat(folder)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise OSError("not a folder of this user's own")
+        os.chmod(folder, 0o700)
+    except OSError:
+        sys.dont_write_bytecode = True
+        return os.devnull
+    return folder
+
+
+def _boot_package(folder):
+    """The repo package in `folder`, loaded from there by path and never looked up on sys.path."""
+    name = os.path.basename(folder)
+    if name not in sys.modules:  # a test may have loaded it already
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(folder, "__init__.py"), submodule_search_locations=[folder])
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(sys.modules[name])
+        except BaseException:
+            del sys.modules[name]
+            raise
+    return sys.modules[name]
+
+
+if __name__ == "__main__":  # a test that loads this file keeps its own cache and path
+    sys.pycache_prefix = _boot_cache()
+    _BOOT_OWN = os.path.dirname(os.path.realpath(__file__))  # Python put this folder first
+    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry or os.curdir) != _BOOT_OWN]
+# --- end boot ---
+
+import argparse  # noqa: E402
+
+_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+try:
+    _boot_package(os.path.join(_ROOT, "scripts", "lib", "agent_guards"))
+    from agent_guards.union import check_env_command, check_env_tool  # noqa: E402
+    from agent_guards.union import check_git_command  # noqa: E402
+except Exception as error:
+    sys.stderr.write("agent-guard: the guard library failed to load, so the call is refused: %s\n"
+                     % " ".join(str(error).split())[:300])
+    sys.exit(1)
 
 
 def _deny_exit(deny):
@@ -34,13 +98,18 @@ def _deny_exit(deny):
     return 0
 
 
+def _cwd(args):
+    return os.path.abspath(args.cwd) if args.cwd else os.getcwd()
+
+
 def cmd_env(args):
     root = args.root or _ROOT
     if args.command and args.path:
         sys.stderr.write("agent-guard env: pass only one of --command or --path\n")
         return 2
+    cwd = _cwd(args)
     if args.command:
-        return _deny_exit(check_env_command(args.command, project_root=root))
+        return _deny_exit(check_env_command(args.command, project_root=root, cwd=cwd))
     if args.path:
         # Same target-field scan the Read/Edit PreToolUse path uses.
         return _deny_exit(
@@ -48,7 +117,7 @@ def cmd_env(args):
                 "Read",
                 {"file_path": args.path},
                 project_root=root,
-                cwd=root,
+                cwd=cwd,
             )
         )
     sys.stderr.write("agent-guard env: require --command or --path\n")
@@ -59,7 +128,7 @@ def cmd_git(args):
     if not args.command:
         sys.stderr.write("agent-guard git: require --command\n")
         return 2
-    return _deny_exit(check_git_command(args.command))
+    return _deny_exit(check_git_command(args.command, cwd=_cwd(args)))
 
 
 def main(argv=None):
@@ -68,17 +137,23 @@ def main(argv=None):
         description="Shared env/git deny guards for remote agents and local CLIs.",
     )
     root_help = "project root for env path resolution (default: this repo)"
+    cwd_help = "directory the command runs in (default: this process's working directory)"
     parser.add_argument("--root", default=None, help=root_help)
+    parser.add_argument("--cwd", default=None, help=cwd_help)
     sub = parser.add_subparsers(dest="surface", required=True)
 
+    # The copies on each surface take their value only when given there
+    # (SUPPRESS), so one given before the surface name is kept.
     env_p = sub.add_parser("env", help="deny .env / provider-key access")
-    env_p.add_argument("--root", default=None, help=root_help)
+    env_p.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    env_p.add_argument("--cwd", default=argparse.SUPPRESS, help=cwd_help)
     env_p.add_argument("--command", default=None, help="shell command string to scan")
     env_p.add_argument("--path", default=None, help="file path to scan as a Read target")
     env_p.set_defaults(func=cmd_env)
 
     git_p = sub.add_parser("git", help="deny destructive git / sweep staging")
-    git_p.add_argument("--root", default=None, help=root_help)
+    git_p.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    git_p.add_argument("--cwd", default=argparse.SUPPRESS, help=cwd_help)
     git_p.add_argument("--command", default=None, help="shell command string to scan")
     git_p.set_defaults(func=cmd_git)
 
