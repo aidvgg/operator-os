@@ -122,10 +122,9 @@ section 7, Upgrades.
   Git Bash, and the hook accepts input that begins with a byte-order mark. A rule path holding a
   space gets a plain-sentence pointer in `~/.claude/CLAUDE.md`, because an `@` import stops at
   whitespace. Each user-level file is handled on its own: the first backup is kept, and a file that
-  cannot be read, parsed or written is skipped with one line and left unchanged. One known gap: a
-  hook file that parses but cannot be written back as UTF-8 (it holds an escaped lone surrogate) is
-  emptied by the failed write although its skip line says left unchanged, and its `.bak-loc-budget`
-  copy holds the original. `SETUP.md`,
+  cannot be read, parsed or written is skipped with one line that gives the true reason. A change is
+  written in full beside the file and then moved into place, so a failed write leaves the file
+  byte-identical, with no new backup or temporary file beside it. `SETUP.md`,
   `CLAUDE.md`, `skills/README.md` and the skill and its reference say the same.
 - The `run-coding-session` registry trigger, the coding row of the `CLAUDE.md` task table, its skill
   summary bullet, `skills/README.md` and `SETUP.md` say the same thing as the skill.
@@ -200,7 +199,8 @@ section 7, Upgrades.
 - The line budget approval record, `knowledge/ops/loc-budget.json` (decision, number, date and who),
   one per instance; none ships with the template. `install_loc_budget.py` gains the modes
   `--ensure`, `--approve N --by NAME` and `--decline --by NAME` beside `--check`, and unknown
-  arguments or two modes at once are refused.
+  arguments or two modes at once are refused. NAME is given once, in at most 80 printable
+  characters.
 - `scripts/loc-budget-ensure`, the session-start entry that runs the ensure step, wired as a third
   `SessionStart` entry in `.claude/settings.json` and `.codex/hooks.json` (with its `commandWindows`
   form). `skills/onboard` gains step E5, which asks for the number or a no and records it.

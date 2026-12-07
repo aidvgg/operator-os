@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -332,6 +334,127 @@ class InstallLocBudgetTests(unittest.TestCase):
                 handle.seek(0)
                 msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 15)
         self.assertEqual(target.read_bytes(), b'{"model": "x"}\n')
+
+    def skip_reason(self, target: Path, count: int) -> str:
+        """Run ensure on a file it must skip: unchanged, no backup, nothing left beside it; the line's reason."""
+        before = {p.name: p.read_bytes() if p.is_file() else None for p in target.parent.iterdir()}
+        named = self.ensure_skips(target, count)
+        after = {p.name: p.read_bytes() if p.is_file() else None for p in target.parent.iterdir()}
+        wired = {"settings.json", "hooks.json", "CLAUDE.md", "AGENTS.md"} - {target.name}  # the other files it may write
+        self.assertEqual({k: v for k, v in after.items() if k in before or k not in wired}, before)
+        self.assertTrue(named[0].endswith("; left unchanged, fix it by hand"), named)
+        return named[0]
+
+    def test_a_hook_file_that_cannot_be_written_back_is_left_byte_identical(self) -> None:
+        self.decide("approved")
+        for folder, name, count in ((".claude", "settings.json", 4), (".codex", "hooks.json", 5)):
+            self.fresh_home()
+            target = self.home / folder / name
+            target.write_bytes(b'{"note": "' + chr(92).encode() + b'ud800"}')
+            line = self.skip_reason(target, count)
+            self.assertIn("lone surrogate", line)
+            self.assertNotIn("not valid JSON", line)
+
+    def test_each_skip_line_gives_the_true_reason(self) -> None:
+        self.decide("approved")
+        cases = (
+            ("settings.json", b"{not json", "it is not valid JSON"),
+            ("settings.json", b"[]\n", "its hooks are not in the expected layout"),
+            ("settings.json", b'{"hooks": {"Stop": [{"hooks": [{"command": 5}]}]}}', "its hooks are not in the expected layout"),
+            ("settings.json", b'{"a": "\xff"}', "it is not UTF-8 text"),
+            ("settings.json", b"[" * 200000, "it is nested too deeply to read"),
+            ("settings.json", None, "it is a folder, not a file"),
+            ("CLAUDE.md", None, "it is a folder, not a file"),
+            ("CLAUDE.md", b"# Mine \xff\n", "it is not UTF-8 text"),
+        )
+        for name, content, reason in cases:
+            self.fresh_home()
+            target = self.home / ".claude" / name
+            target.mkdir() if content is None else target.write_bytes(content)
+            line = self.skip_reason(target, 4 if name == "settings.json" else 6)
+            self.assertIn(f": {reason}; left unchanged", line)
+        self.fresh_home()
+        target = self.home / ".claude" / "settings.json"
+        target.write_bytes(b"{}\n")
+        target.with_name("settings.json.bak-loc-budget").mkdir()
+        self.assertIn("no backup can be kept", self.skip_reason(target, 4))
+
+    @unittest.skipIf(getattr(os, "geteuid", lambda: 1)() == 0, "root may write a read-only file")
+    def test_a_read_only_file_is_skipped_without_a_backup(self) -> None:
+        self.decide("approved")
+        for folder, name, count in ((".claude", "settings.json", 4), (".codex", "AGENTS.md", 6)):
+            self.fresh_home()
+            target = self.home / folder / name
+            target.write_bytes(b"{}\n" if name.endswith(".json") else b"# Mine\n")
+            os.chmod(target, stat.S_IREAD)
+            try:
+                self.assertIn("read-only", self.skip_reason(target, count))
+            finally:
+                os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
+
+    @unittest.skipUnless(os.name == "nt", "a file another process holds open cannot be replaced only on Windows")
+    def test_a_file_held_open_elsewhere_is_left_whole_with_nothing_beside_it(self) -> None:
+        self.decide("approved")
+        target = self.home / ".claude" / "settings.json"
+        target.write_bytes(b'{"model": "x"}\n')
+        with open(target, "rb"):
+            self.skip_reason(target, 4)
+        self.assertEqual(target.read_bytes(), b'{"model": "x"}\n')
+
+    def test_a_linked_hook_file_is_written_where_it_lives(self) -> None:
+        real = Path(self.temporary.name) / "dotfiles" / "settings.json"
+        real.parent.mkdir()
+        real.write_bytes(b'{"model": "x"}\n')
+        link = self.home / ".claude" / "settings.json"
+        try:
+            link.symlink_to(real)
+        except OSError:
+            self.skipTest("this account cannot make a symbolic link")
+        self.decide("approved")
+        self.run_script()
+        self.assertTrue(link.is_symlink())
+        self.assertIn("hooks", json.loads(real.read_text(encoding="utf-8")))
+
+    def test_a_programming_error_is_not_reported_as_a_user_file_problem(self) -> None:
+        copy = Path(self.temporary.name) / "copy"
+        copy.mkdir()
+        for name in ("install_loc_budget.py", "loc_budget.py", "observe_repo.py"):
+            shutil.copy(SCRIPT.with_name(name), copy / name)
+        source = (copy / "install_loc_budget.py").read_text(encoding="utf-8")
+        planted, count = re.subn(r"(\ndef hook_file\(.*\n)", r'\1    raise TypeError("planted fault")\n', source, count=1)
+        self.assertEqual(count, 1)
+        (copy / "install_loc_budget.py").write_text(planted, encoding="utf-8")
+        self.decide("approved")
+        result = subprocess.run(["python3", str(copy / "install_loc_budget.py")], capture_output=True, text=True, env=self.env)
+        self.assertIn("Traceback", result.stderr)
+        self.assertIn("planted fault", result.stderr)
+        self.assertNotIn("skipped: ", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        root = SCRIPT.resolve().parents[3]  # a session start still goes on: each entry ignores the exit code
+        claude = json.loads((root / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        codex = json.loads((root / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+        entries = [hook for host in (claude, codex) for group in host["hooks"]["SessionStart"] for hook in group["hooks"]]
+        entries = [hook for hook in entries if "loc-budget-ensure" in hook["command"]]
+        self.assertEqual(len(entries), 2)
+        for hook in entries:
+            self.assertRegex(hook["command"], r"\|\| true(\s+#.*)?$")
+            self.assertTrue(hook.get("commandWindows", "; exit 0").endswith("; exit 0"), hook)
+
+    def test_by_takes_one_printable_name_of_sane_length(self) -> None:
+        refused = (
+            ("--decline", "--by", "Sam", "--by", "Ops"), ("--decline", "--by", "Sam\nRivera"),
+            ("--decline", "--by", "Sam" + chr(27) + "[31m"), ("--decline", "--by", "Sam\tRivera"),
+            ("--decline", "--by", "S" * 81), ("--decline", "--by", "-Sam"), ("--approve", "0"),
+            ("--approve", "0", "--by", "Sam"),
+        )
+        for args in refused:
+            result = subprocess.run(["python3", str(SCRIPT), *args], capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertIn("--approve N", result.stderr)
+            self.assertFalse(self.record.exists(), args)
+        for name in ("S" * 80, "Sam Rivera", "Jos" + chr(0xE9)):
+            self.run_script("--decline", "--by", name)
+            self.assertEqual(json.loads(self.record.read_text(encoding="utf-8"))["by"], name)
 
 
 if __name__ == "__main__":

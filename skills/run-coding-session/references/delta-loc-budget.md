@@ -41,8 +41,9 @@ wired. With a declined record it does nothing. With no record it writes nothing 
 ask the operator for a number or a no; first setup (`/onboard`) asks the same question. Record the
 answer with `install_loc_budget.py --approve N --by NAME` (which then wires) or `--decline --by NAME`;
 `--check` changes nothing and exits 1 when wiring is missing. A file the installer cannot use is
-skipped with one line and left as it is, with one known gap: a hook file that parses but cannot be
-written back as UTF-8 is emptied by the failed write, and its backup copy holds the original. The Stop hook blocks the turn up to twice per overrun, then
+skipped with one line that gives the reason and left as it is: each change is written in full beside
+the file and then moved into place, so a failed write leaves it byte-identical, with no new backup
+or temporary file beside it. The Stop hook blocks the turn up to twice per overrun, then
 hands the overrun to the user. A Claude session is judged only in
 repos where it used an edit tool. The rationale: agents grow codebases by default, so an explicit
 net-growth ceiling forces the smaller design and makes deletion the way to pay for new code.

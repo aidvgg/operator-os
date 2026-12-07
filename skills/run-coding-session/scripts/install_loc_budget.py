@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shlex
 import shutil
 import sys
@@ -48,38 +49,67 @@ INSTRUCTIONS = {
     HOME / ".claude" / "CLAUDE.md": SENTENCE if any(c.isspace() for c in str(RULE)) else f"@{RULE}",
     HOME / ".codex" / "AGENTS.md": SENTENCE,
 }
-WHY = (  # first match wins: a decode error is also a ValueError
+
+
+class Layout(Exception):
+    """A hook file whose hooks are not in the shape this installer reads and writes."""
+
+
+WHY = (  # first match wins; anything else is a fault in this script and shows its traceback
     (UnicodeDecodeError, "it is not UTF-8 text"),
+    (UnicodeEncodeError, "it holds an escaped lone surrogate, which cannot be written back as UTF-8"),
+    (IsADirectoryError, "it is a folder, not a file"),
     (OSError, "it cannot be read or written safely ({0.strerror})"),
-    ((ValueError, RecursionError), "it is not valid JSON"),
-    ((AttributeError, TypeError), "its hooks are not in the expected layout"),
+    (RecursionError, "it is nested too deeply to read"),
+    (json.JSONDecodeError, "it is not valid JSON"),
+    (Layout, "its hooks are not in the expected layout"),
 )
 
 
 def write(path: Path, text: str) -> None:
+    """Replace the file whole, or leave it and everything beside it as it was."""
+    data = text.encode("utf-8")  # fails here, before anything is touched
+    path = path.resolve()  # a linked file is replaced where it lives, and the link is kept
     backup = path.with_name(path.name + ".bak-loc-budget")
     if backup.exists() and not backup.is_file():
         raise FileExistsError(errno.EEXIST, f"{backup.name} is not a regular file, so no backup can be kept")
-    if path.exists() and not backup.exists():  # the copy from before the first change is the rollback
-        shutil.copy2(path, backup)
-    path.write_text(text, encoding="utf-8")
+    if path.exists() and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, "the file is read-only")
+    new_backup = path.exists() and not backup.exists()  # the copy from before the first change is the rollback
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp-loc-budget")
+    handle = open(temporary, "xb")  # exclusive, so the cleanup below only ever removes this run's file
+    try:
+        with handle:
+            handle.write(data)
+        if path.exists():
+            shutil.copymode(path, temporary)
+        if new_backup:
+            shutil.copy2(path, backup)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        if new_backup:
+            backup.unlink(missing_ok=True)
+        raise
 
 
 MODES = ("--ensure", "--check", "--approve", "--decline")
+NAME_LIMIT = 80
 
 
 def parse(argv: list[str]) -> tuple[str, int, str] | None:
     """(mode, budget, by) when the arguments are exactly the documented ones, else None."""
     modes, values, args = [], {}, iter(argv)
     for arg in args:
-        if arg not in MODES + ("--by",):
+        if arg not in MODES + ("--by",) or arg in values:
             return None
         if arg in ("--approve", "--by"):
             values[arg] = next(args, "")  # --by given bare names nobody
         modes += [arg] if arg in MODES else []
     mode, by = (modes or ["--ensure"])[0], values.get("--by", "operator")
     by_fits = mode in ("--approve", "--decline") or "--by" not in values  # a name only goes with a record
-    if len(modes) > 1 or not by_fits or not by.strip() or by.startswith("-"):
+    name_ok = by.strip() and not by.startswith("-") and by.isprintable() and len(by) <= NAME_LIMIT
+    if len(modes) > 1 or not by_fits or not name_ok:
         return None
     budget = budget_number(values["--approve"]) if mode == "--approve" else 0
     return None if budget is None else (mode, budget, by)
@@ -109,13 +139,26 @@ def main(argv: list[str]) -> int:
     return wire(check=False) if record["decision"] == "approved" else 0
 
 
+def commands(groups: object) -> list[str]:
+    """The hook commands in one event's groups; Layout when they are not in the shape hooks take."""
+    groups_ok = isinstance(groups, list) and all(isinstance(group, dict) for group in groups)
+    if not groups_ok or not all(isinstance(group.get("hooks", []), list) for group in groups):
+        raise Layout
+    hooks = [hook for group in groups for hook in group.get("hooks", [])]
+    if not all(isinstance(hook, dict) and isinstance(hook.get("command", ""), str) for hook in hooks):
+        raise Layout
+    return [hook.get("command", "") for hook in hooks]
+
+
 def hook_file(path: Path, host: str, events: list) -> tuple[list[str], str]:
     data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-    hooks, added = data.setdefault("hooks", {}), []
+    hooks, added = data.setdefault("hooks", {}) if isinstance(data, dict) else None, []
+    if not isinstance(hooks, dict):
+        raise Layout
     for event, matcher in events:
         groups = hooks.setdefault(event, [])
         # Recognised by the script path alone, so a hand install in any command form is kept as it is.
-        if any(CHECKER in hook.get("command", "") for group in groups for hook in group.get("hooks", [])):
+        if any(CHECKER in command for command in commands(groups)):
             continue
         added.append(f"{path}: {event} hook")
         group = {"hooks": [{"type": "command", "command": f"{HOOK} {host}", "timeout": 60}]}
@@ -138,10 +181,12 @@ def wire(check: bool) -> int:
         if not path.parent.is_dir():
             continue
         try:
+            if path.is_dir():
+                raise IsADirectoryError(errno.EISDIR, "a folder")
             added, text = change()
             if added and not check:
                 write(path, text)
-        except (OSError, ValueError, RecursionError, AttributeError, TypeError) as error:
+        except tuple(kind for kind, _ in WHY) as error:
             # One unusable file never stops the others or shows a traceback at session start.
             why = next(reason for kinds, reason in WHY if isinstance(error, kinds))
             skipped.append(f"skipped: {path}: {why.format(error)}; left unchanged, fix it by hand")
