@@ -65,12 +65,18 @@ section 7, Upgrades.
   Windows a command holding a backslash is now also read with the backslash as a literal separator,
   and drive-anchored globs are resolved like POSIX absolute ones. Both changes only add hits.
   `scripts/test-git-guard` is unchanged and passes all 412 assertions on Windows and Linux.
-- On Windows the env guard also allowed a key-file read spelled the way Git Bash spells a drive
-  (`/c/...`, any drive letter in either case, and `/cygdrive/c/...`) or by the file's 8.3 short name
-  (such as `ENV~1.LOC`), and each of those commands really reads the file; it now denies them.
-  Wherever it resolves a path, a glob or a `cd` target, the guard also judges the drive reading of
-  such a path, and a file name that looks short and exists on disk is judged by its real long name.
-  Both only add hits, and a file whose name merely looks short is judged by its own name.
+- On Windows the env guard also allowed a key-file path spelled the way Git Bash and Cygwin spell a
+  drive (`/c/...`, any drive letter in either case, `/cygdrive/c/...` and `/proc/cygdrive/c/...`) or
+  by the file's 8.3 short name (such as `ENV~1.LOC`); it now denies them. Wherever it resolves a
+  path, a glob or a `cd` target, the guard also judges the Git Bash reading of it: the path is first
+  resolved as a POSIX path from the Git Bash root, so parent segments and the root itself count
+  (`/c/../c/...`, `/usr/bin/../../c/...`, `cd /; cat c/...`), and then read as a drive path. A
+  short-looking name is found anywhere inside a shell word, not only as a whole word
+  (`cat <ENV~1.LOC`, `cat ENV~1.LOC>out.txt`, `echo "$(cat ENV~1.LOC)"`, the backtick form,
+  `done<ENV~1.LOC`, `cmd //c "type ENV~1.LOC"`), and one that exists on disk is judged by its real
+  long name. A command holding more than 64 distinct short-looking names fails closed instead of
+  resolving them all. These readings only add hits, and a file whose name merely looks short is
+  judged by its own name.
 - Where the platform has no alarm signal (Windows), each guard evaluates in an isolated worker
   process killed at a 7 second budget, below the hosts' 10 second hook timeout. A timeout, a worker
   failure or a malformed answer denies, and the worker only evaluates the call; it never runs the
@@ -90,13 +96,16 @@ section 7, Upgrades.
   output) still denies.
 - Not verified: Codex and Grok Build actually running the guard hooks on Windows (whether Codex
   honours `commandWindows`, and `.grok/hooks/guards.json` keeps its POSIX-only form); the first
-  hosted run of the new `windows` CI job; Python older than 3.13 on Windows. On Windows the env
-  guard reads a command the way a POSIX shell would, plus the literal-backslash, Git Bash drive and
-  short-name readings above. Still not covered there: the PowerShell extended-length (`\\?\C:\...`)
-  and administrative-share (`\\localhost\C$\...`) spellings, Git Bash mount points other than the
-  drive letters (such as `/tmp`), and a wildcard written against a short name. The guard does not
-  parse PowerShell or cmd syntax, so the floor-not-fence limit in `SETUP.md` section 5 applies there
-  with more force.
+  hosted run of the new `windows` CI job; Python older than 3.13 on Windows.
+- The env guard is a floor under command envelopes, not a fence. It reads a command the way a POSIX
+  shell would, plus on Windows the literal-backslash, Git Bash and short-name readings above. These
+  classes of spelling stay outside it, one example each: PowerShell and cmd syntax is not parsed, so
+  their own path forms pass, the extended-length (`\\?\C:\...`) and administrative-share
+  (`\\localhost\C$\...`) spellings among them; a name or path built at run time by a variable, a
+  command or arithmetic substitution or a path-joining command is not resolved, on every platform
+  (`cat "$(pwd)"/.e*`); Git Bash mount points other than the drive letters are not mapped (`/tmp/...`
+  for a checkout under the Windows temp folder); and a wildcard written against a short name is not
+  resolved (`cat ENV~1.*`). The floor-not-fence limit in `SETUP.md` section 5 applies.
 
 ### Changed
 

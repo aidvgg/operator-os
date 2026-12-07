@@ -23,6 +23,7 @@ Fixtures: scripts/test-git-guard.
 import codecs
 import fnmatch
 import os
+import posixpath
 import re
 import shlex
 from urllib.parse import unquote
@@ -215,13 +216,23 @@ def path_token_hits(value):
 
 GIT_BASH_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/|$)")
 SHORT_NAME = re.compile(r"[^~/\\]~[0-9]")
+# Shell syntax that can sit inside one word around a file name: <ENV~1.LOC, `cat ENV~1.LOC`.
+SHELL_WORD_BREAK = re.compile(r"[\s<>|&;()`'\"$=]+")
+SHORT_NAME_CAP = 64
 
 
-def git_bash_reading(value):
-    """On Windows, Git Bash reads /c/x (and /cygdrive/c/x) as C:/x. Callers judge
-    this reading beside the original one, so it only adds hits."""
+def git_bash_reading(value, base=None, posix=False):
+    """On Windows, Git Bash reads /c/x (and /cygdrive/c/x) as C:/x. The posix reading
+    first resolves . and .. as Git Bash does, from its own root and from a POSIX base,
+    and maps /proc/cygdrive/c/x too. Callers judge each reading beside the original
+    one, so they only add hits."""
     if os.name != "nt" or not isinstance(value, str):
         return value
+    if posix and isinstance(base, str) and base.startswith("/") and not (
+            value.startswith("/") or os.path.splitdrive(value)[0]):
+        value = posixpath.join(base, value)
+    if posix and value.startswith("/"):
+        value = re.sub(r"^/proc(?=/cygdrive/)", "", posixpath.normpath(value))
     return GIT_BASH_DRIVE.sub(r"\1:/", value)
 
 
@@ -317,7 +328,9 @@ def glob_hits(pattern, scope=None, cwd=None):
     if not pattern or pattern.startswith("!"):
         return False
     original = (pattern, scope, cwd)
-    readings = {original, tuple(map(git_bash_reading, original))}
+    readings = {original} | {
+        (git_bash_reading(pattern, scope or cwd, posix), git_bash_reading(scope, None, posix),
+         git_bash_reading(cwd, None, posix)) for posix in (False, True)}
     return any(glob_reading_hits(*reading) for reading in readings)
 
 
@@ -359,12 +372,16 @@ def normalize_posix_glob(pattern):
 
 
 def shell_glob_forms(token):
-    """Yield whole shell arguments and common option-attached selector values."""
+    """Yield whole shell arguments, common option-attached selector values and, on
+    Windows, each short-looking name found inside a larger word."""
     forms = [token]
     if "=" in token:
         forms.append(token.split("=", 1)[1])
     if token.startswith("-g") and len(token) > 2:
         forms.append(token[2:])
+    if os.name == "nt":
+        forms.extend(piece for piece in SHELL_WORD_BREAK.split(token)
+                     if piece != token and SHORT_NAME.search(piece))
     return forms
 
 
@@ -579,7 +596,7 @@ def expand_shell_tilde(value, current, home=None):
     return value
 
 
-def shell_scopes(tokens, home=None, git_bash=False):
+def shell_scopes(tokens, home=None, git_bash=False, posix=False):
     """Track literal cd targets conservatively across one shell envelope."""
     scopes = [PROJECT_ROOT]
     current = PROJECT_ROOT
@@ -605,8 +622,10 @@ def shell_scopes(tokens, home=None, git_bash=False):
         if target is None:
             return None
         if git_bash:
-            target = git_bash_reading(target)
-        current = os.path.realpath(
+            target = git_bash_reading(target, current, posix)
+        # In the posix reading a path off the drive letters (/, /usr) stays POSIX, so a
+        # later relative path is joined to it the way Git Bash joins it.
+        current = target if posix and target.startswith("/") else os.path.realpath(
             target if os.path.isabs(target) else os.path.join(current, target))
         scopes.append(current)
     return scopes
@@ -621,12 +640,14 @@ def shell_command_hits(command):
     normalized_variants = normalize_shell_variables(quote_normalized)
     if normalized_variants is None:
         raise FailClosed("command too complex to analyze")
+    short_names = set()
     for tokens in (tokens for normalized in normalized_variants
                    for tokens in shell_token_lists(normalized)):
         scopes = []
         for home in tilde_homes():
-            for git_bash in ((False, True) if os.name == "nt" else (False,)):
-                found = shell_scopes(tokens, home, git_bash)
+            for git_bash, posix in (((False, False), (True, False), (True, True))
+                                    if os.name == "nt" else ((False, False),)):
+                found = shell_scopes(tokens, home, git_bash, posix)
                 if found is None:
                     raise FailClosed("could not resolve a directory change")
                 scopes.extend(scope for scope in found if scope not in scopes)
@@ -640,8 +661,12 @@ def shell_command_hits(command):
                     return True
                 for form in shell_glob_forms(expanded):
                     # On Windows a short-looking name is resolved like a glob.
-                    if any(meta in form for meta in GLOB_META) or (
-                            os.name == "nt" and SHORT_NAME.search(form)):
+                    short = os.name == "nt" and SHORT_NAME.search(form)
+                    if short:
+                        short_names.add(form)
+                        if len(short_names) > SHORT_NAME_CAP:
+                            raise FailClosed("too many short-looking names to resolve")
+                    if short or any(meta in form for meta in GLOB_META):
                         for scope in scopes:
                             for home in tilde_homes():
                                 tilde_form = expand_shell_tilde(form, scope, home)
@@ -706,7 +731,8 @@ def scan(node, tool_name, scope, cwd, key=None, depth=0):
     if field_is_glob(tool_name, key or ""):
         return glob_hits(node, scope, cwd)
     return path_token_hits(node) or any(
-        long_name_hits(reading, cwd) for reading in {node, git_bash_reading(node)})
+        long_name_hits(reading, cwd) for reading in {
+            node, git_bash_reading(node), git_bash_reading(node, None, True)})
 
 
 

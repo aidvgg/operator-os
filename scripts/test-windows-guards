@@ -11,10 +11,12 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
   4. where the alarm signal exists, evaluation stays in process (no worker),
   5. on Windows only: both hooks boot natively, route through the worker,
      deny a stuck worker through the real hook, deny the backslash,
-     drive-letter and Git Bash (/c/...) spellings of a protected path and the
-     8.3 short name of a protected file (a dummy fixture in a temporary
-     directory) while a name that only looks short is judged by its real
-     name, and deny when an interpreter
+     drive-letter and Git Bash (/c/...) spellings of a protected path, read
+     as POSIX paths first (parent segments, the Git Bash root, /proc/cygdrive),
+     and the 8.3 short name of a protected file (a dummy fixture in a temporary
+     directory), whole or inside a larger shell word, while a name that only
+     looks short is judged by its real name, ordinary commands stay allowed and
+     too many short-looking names fail closed, and deny when an interpreter
      variable swaps the worker for a program that prints `null`, through
      both hooks and scripts/agent-guard,
   6. both real hooks give an envelope behind a UTF-8 byte-order mark (what a
@@ -525,6 +527,27 @@ class NativeWindowsTest(unittest.TestCase):
                     self.assertIsNone(
                         bounded.evaluate("check_env_command", command, project_root=ROOT))
 
+    def test_git_bash_paths_are_read_as_posix_paths_first(self):
+        # Git Bash resolves . and .. from its own root before it maps /c/ to C:/.
+        fwd = ROOT.replace("\\", "/")
+        drive, rest = fwd[0].lower(), fwd[2:]
+        for command in ('cat "/%s/../%s%s"/.e*' % (drive, drive, rest),
+                        'cat "/%s/%s/../../%s%s"/.e*' % (drive, "Users", drive, rest),
+                        'cd /; cat %s/"%s"/.e*' % (drive, rest),
+                        'cat /usr/bin/../../%s"%s"/.e*' % (drive, rest),
+                        'cat "/proc/cygdrive/%s%s"/.e*' % (drive, rest),
+                        'cd /usr; cd ../%s; cat ".%s"/.e*' % (drive, rest)):
+            with self.subTest(command=command):
+                denied = bounded.evaluate("check_env_command", command, project_root=ROOT)
+                self.assertTrue(denied)
+                self.assertIsNone(denied.rule, denied.reason)
+        for command in ("ls /%s/Users" % drive, "git log HEAD~1", "cat /tmp/x",
+                        'cd "/%s%s" && git status' % (drive, rest), "cd /; ls",
+                        'cat "/%s/../%s%s"/docs/*.md' % (drive, drive, rest)):
+            with self.subTest(command=command):
+                self.assertIsNone(
+                    bounded.evaluate("check_env_command", command, project_root=ROOT))
+
     def test_short_file_name_of_a_protected_file_denies(self):
         with tempfile.TemporaryDirectory(prefix="guard-short-name-") as temp:
             root = os.path.realpath(temp)
@@ -553,6 +576,38 @@ class NativeWindowsTest(unittest.TestCase):
                                               project_root=root, cwd=root)
                     self.assertTrue(denied)
                     self.assertIsNone(denied.rule, denied.reason)
+
+    def test_short_name_inside_a_shell_word_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-short-word-") as temp:
+            root = os.path.realpath(temp)
+            os.makedirs(os.path.join(root, ".git"))
+            for name in (".env.local", "file~1.txt"):
+                with open(os.path.join(root, name), "w", encoding="ascii") as handle:
+                    handle.write("DUMMY_FIXTURE=1\n")
+            alias = os.path.basename(short_path(os.path.join(root, ".env.local")))
+            if alias == ".env.local":
+                self.skipTest("this volume does not generate 8.3 short names")
+            for command in ("cat <" + alias, "cat %s>out.txt" % alias,
+                            'echo "$(cat %s)"' % alias, "x=$(<%s); echo $x" % alias,
+                            "echo `cat %s`" % alias,
+                            "while read l; do echo $l; done<" + alias,
+                            'cmd //c "type %s"' % alias, "more<" + alias):
+                with self.subTest(command=command):
+                    denied = bounded.evaluate("check_env_command", command, project_root=root)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+            for command in ("cat file~1.txt", "cat <file~1.txt", "git log HEAD~1",
+                            'echo "$(git log -1 HEAD~1)"',
+                            "cat " + " ".join("N%d~1.TXT" % n for n in range(64))):
+                with self.subTest(command=command):
+                    self.assertIsNone(
+                        bounded.evaluate("check_env_command", command, project_root=root))
+            # Each short-looking name costs a lookup on disk, so past the cap the guard
+            # fails closed instead of running out its time budget.
+            over_cap = "cat " + " ".join("N%d~1.TXT" % n for n in range(65))
+            denied = bounded.evaluate("check_env_command", over_cap, project_root=root)
+            self.assertTrue(denied)
+            self.assertEqual("fail-closed", denied.rule)
 
     def test_names_that_only_look_short_are_judged_by_their_real_name(self):
         with tempfile.TemporaryDirectory(prefix="guard-short-lookalike-") as temp:
