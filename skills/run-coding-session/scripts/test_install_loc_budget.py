@@ -27,7 +27,8 @@ class InstallLocBudgetTests(unittest.TestCase):
         self.record = Path(self.temporary.name) / "repo" / "knowledge" / "ops" / "loc-budget.json"
         self.env = {
             **os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home),
-            "LOC_BUDGET_RECORD": str(self.record),
+            "CODEX_HOME": str(self.home / ".codex"), "LOC_BUDGET_RECORD": str(self.record),
+            "LOC_BUDGET_STATE": str(Path(self.temporary.name) / "state"), "PYTHONDONTWRITEBYTECODE": "1",
         }
 
     def tearDown(self) -> None:
@@ -65,6 +66,31 @@ class InstallLocBudgetTests(unittest.TestCase):
             self.assertEqual(self.run_script(*args).stdout, "")
             self.assertEqual(self.snapshot(), {})
             self.assertEqual(self.record.read_bytes(), record)
+
+    def test_approved_profile_without_host_folders_reports_why(self) -> None:
+        self.decide("approved")
+        (self.home / ".claude").rmdir()
+        (self.home / ".codex").rmdir()
+        for mode in ("--ensure", "--check"):
+            with self.subTest(mode=mode):
+                result = subprocess.run(["python3", str(SCRIPT), mode], capture_output=True, text=True, env=self.env)
+                self.assertEqual(result.stdout.strip(), "Line budget: no host folder found.")
+                self.assertEqual(result.returncode, int(mode == "--check"))
+                self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_codex_home_selects_both_codex_files(self) -> None:
+        configured = self.home / "settings elsewhere"
+        configured.mkdir()
+        self.env["CODEX_HOME"] = str(configured)
+        self.decide("approved")
+        installed = self.run_script("--ensure").stdout
+        self.assertTrue((configured / "hooks.json").is_file(), "no hooks in configured home")
+        self.assertEqual(set(json.loads((configured / "hooks.json").read_bytes())["hooks"]), {"SessionStart", "Stop"})
+        self.assertIn(b"delta-loc-budget.md", (configured / "AGENTS.md").read_bytes())
+        self.assertEqual(list((self.home / ".codex").iterdir()), [])
+        self.assertIn("trust both entries", installed)
+        self.assertEqual(self.run_script("--ensure").stdout, "")
+        self.assertIn("already wired everywhere", self.run_script("--check").stdout)
 
     def test_approved_wires_each_missing_item_once_with_backups(self) -> None:
         (self.home / ".claude" / "settings.json").write_bytes(b'{"model": "x"}\n')
@@ -111,6 +137,31 @@ class InstallLocBudgetTests(unittest.TestCase):
         (self.home / ".codex" / "AGENTS.md").write_bytes(f"Before any coding task, read {rule} and follow it.\n".encode())
         before = self.snapshot()
         self.decide("approved")
+        spaced_rule = any(c.isspace() for c in str(rule))
+        if os.name == "nt" or spaced_rule:
+            changes = self.run_script("--ensure").stdout
+            self.assertEqual(changes.count("installed: "), 3 * (os.name == "nt") + int(spaced_rule), changes)
+            after = self.snapshot()
+            changed = set()
+            if os.name == "nt":
+                settings = os.path.join(".claude", "settings.json")
+                changed.add(settings)
+                data = json.loads(after[settings])
+                for groups in data["hooks"].values():
+                    hook = groups[0]["hooks"][0]
+                    executable, script, action, host = shlex.split(hook["command"])
+                    self.assertEqual((executable, Path(script), action, host), ("python3", CHECKER.resolve(), "hook", "claude"))
+                    hook["command"] = old_form
+                self.assertEqual(data, json.loads(before[settings]))
+            if spaced_rule:
+                pointer = os.path.join(".claude", "CLAUDE.md")
+                changed.add(pointer)
+                self.assertEqual(after[pointer], f"# Coding tasks\n\nBefore any coding task, read {rule} and follow it.\n".encode())
+            for name in changed:
+                self.assertEqual(after[name + ".bak-loc-budget"], before[name])
+            self.assertEqual({name for name in before.keys() | after.keys() if before.get(name) != after.get(name)},
+                             changed | {name + ".bak-loc-budget" for name in changed})
+            before = after
         self.assertEqual(self.run_script().stdout, "")
         self.assertEqual(self.snapshot(), before)
 
@@ -122,24 +173,130 @@ class InstallLocBudgetTests(unittest.TestCase):
             data = json.loads((folder / name).read_text(encoding="utf-8"))
             for groups in data["hooks"].values():
                 command = groups[0]["hooks"][0]["command"]
-                self.assertEqual(shlex.split(command), ["python3", str(CHECKER.resolve()), "hook", host])
-                self.assertTrue(command.startswith(f"python3 '{CHECKER.resolve()}'") or " " not in str(CHECKER), command)
+                if "'" in str(CHECKER.resolve()):
+                    interpreter, script, action, target = shlex.split(command)
+                    self.assertEqual((interpreter, Path(script), action, target), ("python3", CHECKER.resolve(), "hook", host))
+                    shell = "powershell" if os.name == "nt" and host == "codex" else "bash"
+                    result = self.shell_command(shell, command, {"session_id": host, "hook_event_name": "SessionStart"})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue((Path(self.env["LOC_BUDGET_STATE"]) / (host + ".json")).is_file())
+                else:
+                    self.assertEqual(shlex.split(command), ["python3", str(CHECKER.resolve()), "hook", host])
+                    self.assertTrue(command.startswith(f"python3 '{CHECKER.resolve()}'") or " " not in str(CHECKER), command)
+
+    def copy_installer(self, base: Path) -> Path:
+        scripts = base / "skills" / "run-coding-session" / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("install_loc_budget.py", "loc_budget.py", "observe_repo.py"):
+            shutil.copy(SCRIPT.with_name(name), scripts / name)
+        return scripts / SCRIPT.name
+
+    def shell_command(self, shell: str, command: str, event: dict | None = None) -> subprocess.CompletedProcess:
+        env = {**self.env, "PYTHONIOENCODING": "utf-8"}
+        if shell == "powershell":
+            args = [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"]
+            if event:
+                env["BUDGET_TEST_EVENT"] = json.dumps(event)
+                command = "$env:BUDGET_TEST_EVENT | " + command
+            stdin = command + "\nexit $LASTEXITCODE\n"
+        else:
+            args = [shell, "--noprofile", "--norc", "-c", command]
+            stdin = json.dumps(event) if event else ""
+        return subprocess.run(args, input=stdin, capture_output=True, text=True, encoding="utf-8", env=env)
+
+    def test_printed_approval_runs_in_an_apostrophe_checkout(self) -> None:
+        installer = self.copy_installer(Path(self.temporary.name) / "operator's copy")
+        for shell in (("bash", "powershell") if os.name == "nt" else ("bash",)):
+            with self.subTest(shell=shell):
+                self.record.unlink(missing_ok=True)
+                ask = subprocess.run(["python3", str(installer), "--ensure"], capture_output=True,
+                                     text=True, check=True, env=self.env)
+                command = ask.stdout.split("with `", 1)[1].split(" --approve N --by NAME`", 1)[0]
+                result = self.shell_command(shell, command + " --approve 17 --by Fixture")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(self.record.read_bytes())["budget"], 17)
+
+    def test_legacy_hook_is_checked_and_migrated_in_place(self) -> None:
+        installer = self.copy_installer(Path(self.temporary.name) / "operator copy")
+        self.decide("approved")
+        cli = ["python3", str(installer)]
+        subprocess.run(cli, capture_output=True, check=True, env=self.env)
+        expected = {}
+        for host, name in (("claude", "settings.json"), ("codex", "hooks.json")):
+            path = self.home / ("." + host) / name
+            settings = json.loads(path.read_bytes())
+            old = f"{shlex.quote(str(installer.with_name('loc_budget.py')))} hook {host}"
+            for groups in settings["hooks"].values():
+                group = groups[0]
+                group["hooks"][0]["timeout"] = 17
+                group["hooks"].insert(0, {"type": "command", "command": "echo keep"})
+            expected[path] = json.loads(json.dumps(settings))
+            for groups in settings["hooks"].values():
+                groups[0]["hooks"][1]["command"] = old
+            path.write_text(json.dumps(settings), encoding="utf-8")
+            if os.name != "nt":
+                expected[path] = settings
+        before = self.snapshot()
+        check = subprocess.run([*cli, "--check"], capture_output=True, text=True, env=self.env)
+        with self.subTest(mode="check"):
+            self.assertEqual(check.returncode, int(os.name == "nt"), check.stdout)
+            self.assertEqual(self.snapshot(), before)
+        subprocess.run([*cli, "--ensure"], capture_output=True, check=True, env=self.env)
+        for path, settings in expected.items():
+            with self.subTest(file=path.name):
+                self.assertEqual(json.loads(path.read_bytes()), settings)
+        if os.name != "nt":
+            self.assertEqual(self.snapshot(), before)
+        check = subprocess.run([*cli, "--check"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(check.returncode, 0, check.stdout)
+        self.assertIn("already wired everywhere", check.stdout)
+
+    def test_apostrophe_checkout_installs_one_runnable_hook_per_event(self) -> None:
+        installer = self.copy_installer(Path(self.temporary.name) / "operator's copy")
+        self.decide("approved")
+        for number in range(3):
+            result = subprocess.run(["python3", str(installer), "--ensure"], capture_output=True,
+                                    text=True, check=True, env=self.env)
+            if number:
+                with self.subTest(ensure=number + 1):
+                    self.assertEqual(result.stdout, "")
+        check = subprocess.run(["python3", str(installer), "--check"], capture_output=True, text=True, env=self.env)
+        with self.subTest(mode="check"):
+            self.assertEqual(check.returncode, 0, check.stdout)
+            self.assertIn("already wired everywhere", check.stdout)
+        for host, filename in (("claude", "settings.json"), ("codex", "hooks.json")):
+            data = json.loads((self.home / ("." + host) / filename).read_bytes())
+            for event, groups in data["hooks"].items():
+                hooks = [hook for group in groups for hook in group["hooks"]]
+                with self.subTest(host=host, event=event):
+                    self.assertEqual(len(hooks), 1)
+                for shell in (("bash", "powershell") if os.name == "nt" else ("bash",)):
+                    session = f"{shell}-{host}"
+                    result = self.shell_command(shell, hooks[0]["command"], {
+                        "session_id": session, "hook_event_name": event, "cwd": str(self.home),
+                    })
+                    with self.subTest(shell=shell, host=host, event=event):
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertTrue((Path(self.env["LOC_BUDGET_STATE"]) / (session + ".json")).is_file())
 
     def test_rule_pointer_is_a_sentence_when_the_path_holds_a_space(self) -> None:
-        plain = Path(tempfile.mkdtemp()).resolve()
-        if any(c.isspace() for c in str(plain)):  # a Windows user folder with a space in its name
-            shutil.rmtree(plain)
-            plain = Path(tempfile.mkdtemp(dir=plain.anchor))
-        self.addCleanup(shutil.rmtree, plain)
+        root = Path(self.temporary.name).resolve()
         self.decide("approved")
-        for base, form in ((Path(self.temporary.name) / "my repo", "Before any coding task, read {} and follow it."), (plain, "@{}")):
-            scripts = base / "skills" / "run-coding-session" / "scripts"
-            scripts.mkdir(parents=True)
-            for name in ("install_loc_budget.py", "loc_budget.py", "observe_repo.py"):
-                shutil.copy(SCRIPT.with_name(name), scripts / name)
+        for base, form in ((root / "my repo", "Before any coding task, read {} and follow it."), (root / "plain", "@{}")):
+            installer = self.copy_installer(base)
+            scripts = installer.parent
+            cli, env, source = ["python3", str(installer)], self.env, None
+            if form == "@{}" and any(c.isspace() for c in str(root)):
+                # The entire temp tree contains whitespace. Give the same source a virtual filename
+                # for the space-free case. The modules, home and working directory stay in the fixture.
+                scripts = Path(root.anchor) / "fixture" / "scripts"
+                loader = "import sys\n__file__ = sys.argv.pop(1)\nexec(compile(sys.stdin.buffer.read(), __file__, 'exec'))"
+                cli = ["python3", "-c", loader, str(scripts / installer.name)]
+                env, source = {**self.env, "PYTHONPATH": str(installer.parent)}, installer.read_bytes()
             (self.home / ".claude" / "CLAUDE.md").unlink(missing_ok=True)
             for args in ((), ("--check",)):  # the check then finds the pointer in that form installed
-                result = subprocess.run(["python3", str(scripts / "install_loc_budget.py"), *args], capture_output=True, text=True, env=self.env)
+                result = subprocess.run([*cli, *args], input=source, capture_output=True, cwd=base, env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             rule = scripts.resolve().parent / "references" / "delta-loc-budget.md"
             self.assertIn(form.format(rule), (self.home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8").splitlines())
@@ -152,6 +309,28 @@ class InstallLocBudgetTests(unittest.TestCase):
         self.run_script()
         self.run_script("--check")  # prints the ΔLOC line, which cp1251 cannot encode
         self.assertEqual(json.loads(settings.read_bytes().decode("utf-8"))["statusLine"], "Δ → é")
+
+    def test_rule_pointers_preserve_existing_bytes_and_line_endings(self) -> None:
+        installer = self.copy_installer(Path(self.temporary.name) / "spaced copy")
+        rule = installer.parent.parent / "references" / "delta-loc-budget.md"
+        sentence = f"Before any coding task, read {rule} and follow it.".encode()
+        self.decide("approved")
+        for ending in (b"\r\n", b"\n", b"\r"):
+            self.fresh_home()
+            prefix = b"\xef\xbb\xbf# Existing" + ending + "Résumé\t".encode() + ending
+            paths = [self.home / ".claude" / "CLAUDE.md", self.home / ".codex" / "AGENTS.md"]
+            for path in paths:
+                path.write_bytes(prefix)
+            subprocess.run(["python3", str(installer)], capture_output=True, check=True, env=self.env)
+            suffix = ending.join([b"", b"# Coding tasks", b"", sentence, b""])
+            for path in paths:
+                with self.subTest(file=path.name, ending=ending):
+                    self.assertEqual(path.read_bytes(), prefix + suffix)
+                    self.assertEqual(path.with_name(path.name + ".bak-loc-budget").read_bytes(), prefix)
+        old = self.home / ".claude" / "CLAUDE.md"
+        old.write_bytes(b"\xef\xbb\xbf@" + str(rule).encode() + b"\r\n# Other\n")
+        subprocess.run(["python3", str(installer)], capture_output=True, check=True, env=self.env)
+        self.assertEqual(old.read_bytes(), b"\xef\xbb\xbf" + sentence + b"\r\n# Other\n")
 
     def test_session_start_entry_script_runs_the_ensure_step(self) -> None:
         entry = SCRIPT.resolve().parents[3] / "scripts" / "loc-budget-ensure"
@@ -318,6 +497,35 @@ class InstallLocBudgetTests(unittest.TestCase):
         result = self.run_script("--approve", "007")
         self.assertEqual(json.loads(self.record.read_text())["budget"], 7)
         self.assertIn("approved at 7 in", result.stdout)
+
+    def test_failed_decision_preserves_the_record_and_directory(self) -> None:
+        self.decide("approved", 37)
+        before = self.record.read_bytes()
+        backup = self.record.with_name(self.record.name + ".bak-loc-budget")
+        backup.mkdir()
+        for args in (("--approve", "5"), ("--decline",)):
+            with self.subTest(args=args):
+                result = subprocess.run(["python3", str(SCRIPT), *args], capture_output=True, env=self.env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.record.read_bytes(), before)
+                self.assertEqual(set(self.record.parent.iterdir()), {self.record, backup})
+                self.assertEqual(self.snapshot(), {})
+
+    @unittest.skipUnless(os.name == "nt", "Windows enforces byte-range locks on the record")
+    def test_locked_decision_survives_approve_and_decline(self) -> None:
+        import msvcrt
+
+        for args in (("--approve", "5"), ("--decline",)):
+            with self.subTest(args=args):
+                self.decide("approved", 37)
+                before = self.record.read_bytes()
+                with self.record.open("r+b") as handle:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    result = subprocess.run(["python3", str(SCRIPT), *args], capture_output=True, env=self.env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.record.read_bytes(), before)
+                self.assertEqual(list(self.record.parent.iterdir()), [self.record])
+                self.assertEqual(self.snapshot(), {})
 
     @unittest.skipUnless(os.name == "nt", "a share lock held by another process is a Windows behaviour")
     def test_a_locked_hook_file_is_skipped(self) -> None:

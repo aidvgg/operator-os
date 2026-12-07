@@ -22,32 +22,43 @@ from datetime import date
 from functools import partial
 from pathlib import Path
 
-from loc_budget import RECORD, budget_number, decision
+from loc_budget import RECORD, budget_number, decision, warn_invalid_budget
+
+
+def python_command(script: Path) -> str:
+    path = str(script)
+    if "'" in path:
+        # Start the argument unquoted so PowerShell joins the quoted pieces just as Bash does.
+        path = script.as_posix()
+        return "python3 " + path[0] + shlex.quote(path[1:])
+    return "python3 " + shlex.quote(path)
+
 
 HERE = Path(__file__).resolve().parent
-CHECKER = str(HERE / "loc_budget.py")
-COMMAND = f"python3 {shlex.quote(str(Path(__file__).resolve()))}"
+CHECKER = HERE / "loc_budget.py"
+COMMAND = python_command(Path(__file__).resolve())
 ASK = (
     f"Line budget: no decision recorded in {RECORD}. Do not pick a number: ask the operator for a line "
     f"budget (300 is the default) or a no, then record the answer with `{COMMAND} --approve N --by NAME` "
     f"or `{COMMAND} --decline --by NAME`."
 )
 # Naming the interpreter lets the same command start under Git Bash (Claude Code) and PowerShell (Codex).
-HOOK = f"python3 {shlex.quote(CHECKER)} hook"
+HOOK = f"{python_command(CHECKER)} hook"
 RULE = HERE.parent / "references" / "delta-loc-budget.md"
 HOME = Path.home()
+CODEX_DIR = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
 HOOKS = {
     HOME / ".claude" / "settings.json": (
         "claude",
         [("SessionStart", None), ("PreToolUse", "Edit|Write|MultiEdit|NotebookEdit"), ("Stop", None)],
     ),
-    HOME / ".codex" / "hooks.json": ("codex", [("SessionStart", "startup|resume|clear|compact"), ("Stop", None)]),
+    CODEX_DIR / "hooks.json": ("codex", [("SessionStart", "startup|resume|clear|compact"), ("Stop", None)]),
 }
 SENTENCE = f"Before any coding task, read {RULE} and follow it."
 INSTRUCTIONS = {
     # An @ import stops at whitespace, so a rule path holding a space gets the plain sentence.
     HOME / ".claude" / "CLAUDE.md": SENTENCE if any(c.isspace() for c in str(RULE)) else f"@{RULE}",
-    HOME / ".codex" / "AGENTS.md": SENTENCE,
+    CODEX_DIR / "AGENTS.md": SENTENCE,
 }
 
 
@@ -116,6 +127,7 @@ def parse(argv: list[str]) -> tuple[str, int, str] | None:
 
 
 def main(argv: list[str]) -> int:
+    warn_invalid_budget()
     parsed = parse(argv)
     if not parsed:
         print(__doc__, file=sys.stderr)
@@ -128,8 +140,12 @@ def main(argv: list[str]) -> int:
             "decision": "approved" if budget else "declined", "budget": budget,
             "date": date.today().isoformat(), "by": by,
         }
-        RECORD.parent.mkdir(parents=True, exist_ok=True)
-        RECORD.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        try:
+            RECORD.parent.mkdir(parents=True, exist_ok=True)
+            write(RECORD, json.dumps(record, indent=2) + "\n")
+        except OSError as error:
+            print(f"could not record the line budget in {RECORD}: {error}", file=sys.stderr)
+            return 1
         print(f"recorded: line budget {record['decision']}" + (f" at {budget}" if budget else "") + f" in {RECORD}")
     else:
         record = decision()
@@ -139,15 +155,22 @@ def main(argv: list[str]) -> int:
     return wire(check=False) if record["decision"] == "approved" else 0
 
 
-def commands(groups: object) -> list[str]:
-    """The hook commands in one event's groups; Layout when they are not in the shape hooks take."""
+def budget_hooks(groups: object, host: str):
+    """Yield the matching command entries and their interpreter prefix after validating the layout."""
     groups_ok = isinstance(groups, list) and all(isinstance(group, dict) for group in groups)
     if not groups_ok or not all(isinstance(group.get("hooks", []), list) for group in groups):
         raise Layout
     hooks = [hook for group in groups for hook in group.get("hooks", [])]
     if not all(isinstance(hook, dict) and isinstance(hook.get("command", ""), str) for hook in hooks):
         raise Layout
-    return [hook.get("command", "") for hook in hooks]
+    for hook in hooks:
+        try:
+            args = shlex.split(hook.get("command", ""))
+        except ValueError:  # an unrelated shell command need not be a list of quoted arguments
+            continue
+        if (len(args) >= 3 and args[-2:] == ["hook", host] and Path(args[-3]) == CHECKER
+                and args[:-3] in ([], ["python"], ["python3"])):
+            yield hook, args[:-3]
 
 
 def hook_file(path: Path, host: str, events: list) -> tuple[list[str], str]:
@@ -155,31 +178,50 @@ def hook_file(path: Path, host: str, events: list) -> tuple[list[str], str]:
     hooks, added = data.setdefault("hooks", {}) if isinstance(data, dict) else None, []
     if not isinstance(hooks, dict):
         raise Layout
+    current = f"{HOOK} {host}"
+    previous = f"python3 {shlex.quote(str(CHECKER))} hook {host}"
     for event, matcher in events:
         groups = hooks.setdefault(event, [])
-        # Recognised by the script path alone, so a hand install in any command form is kept as it is.
-        if any(CHECKER in command for command in commands(groups)):
-            continue
+        matches = list(budget_hooks(groups, host))
+        if matches:
+            stale = [hook for hook, prefix in matches if not prefix or (previous != current and hook["command"] == previous)]
+            if os.name != "nt" or not stale:
+                continue
+            for hook in stale:
+                hook["command"] = current
+        else:
+            group = {"hooks": [{"type": "command", "command": current, "timeout": 60}]}
+            groups.append({"matcher": matcher, **group} if matcher else group)
         added.append(f"{path}: {event} hook")
-        group = {"hooks": [{"type": "command", "command": f"{HOOK} {host}", "timeout": 60}]}
-        groups.append({"matcher": matcher, **group} if matcher else group)
     return added, json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
 def pointer_file(path: Path, line: str) -> tuple[list[str], str]:
-    text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    text = path.read_bytes().decode("utf-8") if path.exists() else ""
+    old = f"@{RULE}"
+    updated = "".join(
+        part.replace(old, line) if part.rstrip("\r\n").removeprefix("\ufeff") == old else part
+        for part in text.splitlines(keepends=True)
+    )
+    if path.name == "CLAUDE.md" and updated != text:
+        return [f"{path}: rule pointer"], updated
     if str(RULE) in text:
         return [], text
-    return [f"{path}: rule pointer"], text + ("\n" if text.strip() else "") + f"# Coding tasks\n\n{line}\n"
+    ending = next((eol for eol in ("\r\n", "\n", "\r") if eol in text), "\n")
+    separator = ending if text.removeprefix("\ufeff").strip() else ""
+    block = f"# Coding tasks{ending}{ending}{line}{ending}"
+    return [f"{path}: rule pointer"], text + separator + block
 
 
 def wire(check: bool) -> int:
     missing, skipped = [], []
     jobs = [(path, partial(hook_file, path, *spec)) for path, spec in HOOKS.items()]
     jobs += [(path, partial(pointer_file, path, line)) for path, line in INSTRUCTIONS.items()]
+    jobs = [(path, change) for path, change in jobs if path.parent.is_dir()]
+    if not jobs:
+        print("Line budget: no host folder found.")
+        return int(check)
     for path, change in jobs:
-        if not path.parent.is_dir():
-            continue
         try:
             if path.is_dir():
                 raise IsADirectoryError(errno.EISDIR, "a folder")
@@ -195,7 +237,7 @@ def wire(check: bool) -> int:
     verb = "missing" if check else "installed"
     if missing or skipped or check:
         print("\n".join(skipped + [f"{verb}: {item}" for item in missing]) or "ΔLOC budget already wired everywhere")
-    if missing and not check and any("codex" in item for item in missing):
+    if not check and any(item.startswith(f"{CODEX_DIR / 'hooks.json'}:") for item in missing):
         print("Codex runs new hooks only after you trust them: open `codex`, run /hooks, trust both entries.")
     return 1 if (missing or skipped) and check else 0
 

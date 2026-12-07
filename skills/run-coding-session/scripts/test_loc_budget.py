@@ -22,7 +22,11 @@ class LocBudgetTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.repo = Path(self.temporary.name) / "repo"
         self.repo.mkdir()
+        home = Path(self.temporary.name) / "home"
+        home.mkdir()
         self.env = {**os.environ, "LOC_BUDGET_STATE": str(Path(self.temporary.name) / "state"), "LOC_BUDGET": "300",
+                    "HOME": str(home), "USERPROFILE": str(home), "CODEX_HOME": str(home / ".codex"),
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1",
                     "PYTHONIOENCODING": "utf-8",  # the report holds a delta sign; read it the same on every locale
                     "LOC_BUDGET_RECORD": str(Path(self.temporary.name) / "no-record.json")}  # never the instance's record
         for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
@@ -36,7 +40,7 @@ class LocBudgetTests(unittest.TestCase):
         self.temporary.cleanup()
 
     def git(self, *args: str) -> None:
-        subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.repo), *args], check=True, capture_output=True, env=self.env)
 
     def write(self, rel: str, text: str) -> None:
         (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -116,6 +120,43 @@ class LocBudgetTests(unittest.TestCase):
         self.assertIn("ΔLOC +0", result.stdout)
         self.assertIn("measured against HEAD", result.stdout)
 
+    def test_explicit_base_counts_the_whole_build_at_the_approved_limit(self) -> None:
+        (self.repo / "scratch.py").unlink()
+        del self.env["LOC_BUDGET"]
+        Path(self.env["LOC_BUDGET_RECORD"]).write_text(json.dumps({"decision": "approved", "budget": 5}))
+        self.git("tag", "build-start")
+        for name in ("first", "second"):
+            self.hook("SessionStart", host="codex", source="startup", session_id=name)
+            self.write(name + ".py", lines(4))
+            self.git("add", name + ".py")
+            self.git("commit", "-qm", name)
+        latest = self.run_script("check")
+        self.assertEqual(latest.returncode, 0, latest.stdout)
+        self.assertIn("LOC +4 net non-blank source lines, budget 5", latest.stdout)
+        self.env["LOC_BUDGET"] = "99"
+        for ref, growth in (("build-start", 8), ("HEAD", 0)):
+            with self.subTest(ref=ref):
+                result = self.run_script("check", "--base", ref)
+                self.assertIn(f"LOC {growth:+d} net non-blank source lines, budget 5", result.stdout)
+                self.assertEqual(result.returncode, int(growth > 5))
+        self.write("first.py", lines(3))
+        self.write("staged.py", lines(2))
+        self.git("add", "staged.py")
+        self.write("untracked.py", lines(1))
+        result = self.run_script("check", "--repo", str(self.repo), "--base", "build-start")
+        self.assertIn("LOC +10 net non-blank source lines, budget 5", result.stdout)
+        self.assertEqual(result.returncode, 1)
+
+    def test_base_requires_one_commit_for_check(self) -> None:
+        for args in (("check", "--base"), ("check", "--base", "unknown-ref"),
+                     ("check", "--base", "HEAD:src/old.py"), ("check", "--base", "HEAD", "--base", "HEAD"),
+                     ("reset", "--base", "HEAD")):
+            with self.subTest(args=args):
+                result = self.run_script(*args)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("--base", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_check_report_survives_a_console_that_cannot_encode_it(self) -> None:
         self.env.update(PYTHONIOENCODING="ascii", PYTHONUTF8="0")
         self.assertEqual(self.run_script("check").returncode, 1)  # the 500-line untracked file
@@ -157,6 +198,32 @@ class LocBudgetTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         state = json.loads((Path(self.env["LOC_BUDGET_STATE"]) / "s1.json").read_text(encoding="utf-8"))
         self.assertEqual([Path(root).resolve() for root in state["repos"]], [self.repo.resolve()])
+
+    def test_decline_silences_previously_installed_hooks(self) -> None:
+        home = Path(self.env["HOME"])
+        (home / ".claude").mkdir()
+        (home / ".codex").mkdir()
+        installer = SCRIPT.with_name("install_loc_budget.py")
+        for args in (("--approve", "5"), ("--decline",)):
+            subprocess.run(["python3", str(installer), *args], capture_output=True, check=True, env=self.env)
+        self.env["LOC_BUDGET"] = "invalid"
+        feature = self.repo / "feature.py"
+        for host in ("claude", "codex"):
+            event = {"session_id": host, "cwd": str(self.repo), "source": "startup"}
+            events = ["SessionStart", "PreToolUse", "Stop"] if host == "claude" else ["SessionStart", "Stop"]
+            for name in events:
+                if name == "Stop":
+                    self.write(feature.name, lines(301))
+                result = self.run_script("hook", host, event={
+                    **event, "hook_event_name": name, "tool_input": {"file_path": str(feature)},
+                })
+                with self.subTest(host=host, event=name):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual(result.stderr, "")
+            with self.subTest(host=host, state="absent"):
+                self.assertFalse(Path(self.env["LOC_BUDGET_STATE"]).exists(), "declined hook created session state")
+            feature.unlink()
 
     def test_check_and_hook_run_on_a_non_utf8_locale(self) -> None:
         self.env.update(PYTHONUTF8="0", PYTHONIOENCODING="cp1251")
