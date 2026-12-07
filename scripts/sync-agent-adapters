@@ -260,10 +260,10 @@ def ensure_no_symlink(root, rel, label):
             raise ConfigError(f"{label} traverses a symlink: {rel}")
 
 
-# A git process costs 35 to 47 ms on Windows, so one per surface put a check of 80 surfaces
-# past the doctor's 10 s budget. The index is read once per run and every blob comes through
-# one cat-file process. A path git would read as a pathspec pattern keeps the per-path call,
-# and an exact path missing from the index matches the entries under it, as a pathspec does.
+# A git call took 35 to 47 ms on one Windows machine. A staged check runs ls-files --stage -z
+# for modes, ls-files -z -- skills for canonical skills, and ls-files -z for orphan candidates.
+# It reads blobs with cat-file --batch. Pathspec patterns keep per-path lookups, and a missing
+# exact path matches index entries under it, as a pathspec does.
 PATHSPEC_MAGIC = re.compile(r"[*?\[\\\n]|^:")
 
 
@@ -955,6 +955,9 @@ SKILL_ADAPTER_TIER_TEXT = {
 def render_skill_adapter(entry):
     skill_id = entry["skill"]
     canonical = entry["canonical_skill"]
+    procedure = "follow it exactly"
+    if entry["tier"] == "vendored":
+        procedure = "apply the local corrections for this skill in `skills/VENDORED.md` before following the upstream steps"
     lines = [
         "---",
         f"name: {skill_id}",
@@ -967,7 +970,7 @@ def render_skill_adapter(entry):
         HEADER,
         f"# {skill_id} skill adapter",
         "",
-        f"Canonical skill: `{canonical}`. Read that file in full before acting, then follow it exactly.",
+        f"Canonical skill: `{canonical}`. Read that file in full before acting, then {procedure}.",
         "",
         f"This adapter exists so a runtime that discovers repository skills under `{SKILL_ADAPTER_ROOTS[0]}` "
         f"or `{SKILL_ADAPTER_ROOTS[1]}` can reach a skill whose canonical copy lives in "
@@ -1338,7 +1341,7 @@ def skill_frontmatter_error(rel, body):
     return None
 
 
-def check_required(root, manifest, staged=False):
+def check_required(root, manifest, staged=False, repair_generator=False):
     failures = []
     contract = manifest["canonical_contract"]
     contract_body = read_text(root, contract, staged=staged)
@@ -1395,19 +1398,18 @@ def check_required(root, manifest, staged=False):
     generator_error = generator_blob_error(generator_body)
     if generator_error:
         failures.append(generator_error)
-    if generator_body is not None:
-        if staged:
-            if git_index_mode(root, GENERATOR_PATH) != "100755":
-                failures.append("staged generator must retain executable mode 100755")
-        elif not (int(worktree_mode(root, GENERATOR_PATH), 8) & 0o111):
-            failures.append("generator must remain executable: scripts/sync-agent-adapters")
     if staged and generator_body is not None:
+        if git_index_mode(root, GENERATOR_PATH) != "100755":
+            failures.append("staged generator must retain executable mode 100755")
         running_generator = Path(__file__).resolve().read_text(encoding="utf-8")
         if generator_body != running_generator:
             failures.append(
                 "staged generator differs from the generator being executed; stage the current "
                 "scripts/sync-agent-adapters before committing"
             )
+    elif generator_body is not None and not repair_generator:
+        if not (int(worktree_mode(root, GENERATOR_PATH), 8) & 0o111):
+            failures.append("generator must remain executable: scripts/sync-agent-adapters")
     return failures
 
 
@@ -1434,8 +1436,19 @@ def main():
         return die(str(exc))
     if internal:
         return die("; ".join(internal))
+    mode_patches = {}
     try:
-        failures = check_required(root, manifest, staged=args.staged)
+        if args.write and os.name == "nt" and own_repository(root):
+            for rel in (GENERATOR_PATH, *outputs):
+                wanted = "100755" if rel == GENERATOR_PATH else "100644"
+                mode = git_index_mode(root, rel)
+                if mode is None or mode == wanted:
+                    continue
+                if mode not in {"100644", "100755"} or rel not in git_index(root):
+                    raise ConfigError(f"cannot repair index entry for {rel} (mode {mode})")
+                mode_patches[rel] = f"diff --git a/{rel} b/{rel}\nold mode {mode}\nnew mode {wanted}\n"
+        repair_generator = GENERATOR_PATH in mode_patches
+        failures = check_required(root, manifest, staged=args.staged, repair_generator=repair_generator)
     except (ConfigError, OSError, UnicodeError) as exc:
         return die(str(exc))
     if args.write:
@@ -1449,7 +1462,7 @@ def main():
             return die(str(exc))
         if orphans:
             return die("orphan generated surfaces require deliberate removal: " + ", ".join(orphans), code=1)
-        changed = []
+        changed = [GENERATOR_PATH] if repair_generator else []
         for rel, expected in outputs.items():
             try:
                 current = read_text(root, rel)
@@ -1469,6 +1482,13 @@ def main():
             except OSError as exc:
                 return die(f"could not write {rel}: {type(exc).__name__}: {exc}")
             changed.append(rel)
+        if mode_patches:
+            # A mode-only patch keeps partially staged file contents intact.
+            try:
+                subprocess.run(["git", "-C", str(root), "apply", "--cached"],
+                               input="".join(mode_patches.values()).encode("utf-8"), check=True)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                return die(f"could not repair index modes: {exc}")
         if changed:
             print("agent-adapters: updated " + ", ".join(changed))
         else:

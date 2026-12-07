@@ -23,8 +23,8 @@ PROBE = "probe-skill"
 PROBE_ROWS = (f".agents/skills/{PROBE}/SKILL.md", f".claude/skills/{PROBE}/SKILL.md")
 PROBE_TRIGGER = "Probe skill for the adapter suite."
 FLAG_LINE = "disable-model-invocation: true"
-# One git process per surface cost 502 processes for 80 surfaces, about 20 s on Windows against
-# the doctor's 10 s budget. A whole run reads the index in a fixed handful of calls instead.
+# Per-surface git calls took about 20 s on one Windows machine. The doctor allows 10 s.
+# Counting processes keeps the test independent of the time git takes to start.
 GIT_PROCESS_BUDGET = 6
 # Runs the generator in this interpreter and counts every git process it starts, through the
 # audit event subprocess raises for each one (a command-line string on Windows, a list elsewhere).
@@ -72,7 +72,7 @@ def frontmatter(body):
     return lines[1:end]
 
 
-class AdapterGeneratorTest(unittest.TestCase):
+class AdapterFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.mkdtemp(prefix="test-agent-adapters-")
         self.addCleanup(remove_tree, temp)
@@ -85,8 +85,7 @@ class AdapterGeneratorTest(unittest.TestCase):
             destination.chmod(0o755 if rel == GENERATOR else 0o644)
         git(self.root, "init", "-q")
         git(self.root, "config", "core.autocrlf", "false")
-        git(self.root, "add", "--", ".")
-        git(self.root, "update-index", "--chmod=+x", "--", GENERATOR)
+        git(self.root, "add", "--", *sorted(fixture_paths(self.manifest)))
 
     def run_generator(self, *args, env=None):
         result = subprocess.run(
@@ -94,6 +93,17 @@ class AdapterGeneratorTest(unittest.TestCase):
             capture_output=True, text=True, timeout=60, env=env,
         )
         return result.returncode, result.stdout + result.stderr
+
+    def assert_clean(self):
+        code, output = self.run_generator("--check")
+        self.assertEqual(0, code, output)
+        self.assertIn("agent-adapters: clean (", output)
+
+
+class AdapterGeneratorTest(AdapterFixture):
+    def setUp(self):
+        super().setUp()
+        git(self.root, "update-index", "--chmod=+x", "--", GENERATOR)
 
     def count_git(self, *args):
         result = subprocess.run(
@@ -120,11 +130,6 @@ class AdapterGeneratorTest(unittest.TestCase):
     def probe_rows(self):
         return [row for row in self.manifest["generated_surfaces"]["skill_adapters"] if row["skill"] == PROBE]
 
-    def assert_clean(self):
-        code, output = self.run_generator("--check")
-        self.assertEqual(0, code, output)
-        self.assertIn("agent-adapters: clean (", output)
-
     def test_rows_without_the_flag_render_todays_bytes(self):
         before = {rel: (self.root / rel).read_bytes() for rel in fixture_paths(self.manifest)}
         self.assert_clean()
@@ -149,6 +154,28 @@ class AdapterGeneratorTest(unittest.TestCase):
         self.write_manifest()
         self.assert_clean()
         self.assertEqual(absent, {rel: (self.root / rel).read_bytes() for rel in PROBE_ROWS})
+
+    def test_vendored_adapters_apply_local_corrections_before_upstream_steps(self):
+        rows = self.manifest["generated_surfaces"]["skill_adapters"]
+        first_party = {}
+        for row in rows:
+            path = self.root / row["path"]
+            if row["tier"] == "vendored":
+                path.unlink()
+            else:
+                first_party[path] = path.read_bytes()
+
+        code, output = self.run_generator("--write")
+        self.assertEqual(0, code, output)
+        for path, original in first_party.items():
+            self.assertEqual(original, path.read_bytes(), path)
+        for row in rows:
+            if row["tier"] == "vendored":
+                body = (self.root / row["path"]).read_text(encoding="utf-8")
+                self.assertIn("apply the local corrections for this skill in `skills/VENDORED.md` before following",
+                              body, row["path"])
+                self.assertNotIn("follow it exactly", body, row["path"])
+        self.assert_clean()
 
     def test_user_invoked_row_writes_the_flag_into_both_adapters(self):
         self.add_probe(user_invoked=True)
@@ -220,6 +247,30 @@ class AdapterGeneratorTest(unittest.TestCase):
         else:
             # Elsewhere the filesystem mode stays the evidence, tracked or not.
             self.assertEqual(0, code, output)
+
+    @unittest.skipUnless(os.name == "nt", "Windows reads file modes from the Git index")
+    def test_write_repairs_surface_modes_without_staging_worktree_contents(self):
+        paths = ("AGENTS.md", "GEMINI.md", ".claude/commands/eod.md",
+                 ".claude/skills/daily-log/SKILL.md", ".agents/skills/hard-task/SKILL.md")
+        agents = self.root / "AGENTS.md"
+        original = agents.read_bytes()
+        agents.write_bytes(original + b"\nStaged draft.\n")
+        git(self.root, "add", "--", "AGENTS.md")
+        git(self.root, "update-index", "--chmod=+x", "--", *paths)
+        staged_blob = git(self.root, "rev-parse", ":AGENTS.md").stdout
+        agents.write_bytes(original)
+        (self.root / "GEMINI.md").unlink()
+
+        code, output = self.run_generator("--check")
+        self.assertEqual(1, code, output)
+        self.assertIn("generated surface wrong mode: AGENTS.md must be 100644", output)
+        code, output = self.run_generator("--write")
+        self.assertEqual(0, code, output)
+        self.assert_clean()
+        for rel in paths:
+            entry = git(self.root, "ls-files", "--stage", "--", rel).stdout
+            self.assertEqual("100644", entry.split()[0], rel)
+        self.assertEqual(staged_blob, git(self.root, "rev-parse", ":AGENTS.md").stdout)
 
     def test_index_check_verdicts(self):
         code, output = self.run_generator("--check", "--staged")
@@ -309,6 +360,33 @@ class AdapterGeneratorTest(unittest.TestCase):
                 self.assertEqual(0, code, output)
                 self.assertIn("agent-adapters: clean (", output)
                 self.assertLessEqual(processes, GIT_PROCESS_BUDGET, output)
+
+
+@unittest.skipUnless(os.name == "nt", "a new Windows index starts with plain file modes")
+class WindowsBornRepositoryTest(AdapterFixture):
+    def test_write_repairs_generator_after_validating_inputs(self):
+        entries = git(self.root, "ls-files", "--stage").stdout.splitlines()
+        self.assertEqual({"100644"}, {entry.split()[0] for entry in entries})
+        code, output = self.run_generator("--check")
+        self.assertEqual(1, code, output)
+        self.assertIn("generator must remain executable", output)
+
+        canonical = self.root / "skills/hard-task/SKILL.md"
+        original = canonical.read_bytes()
+        canonical.unlink()
+        code, output = self.run_generator("--write")
+        self.assertEqual(1, code, output)
+        self.assertIn("missing canonical skill: skills/hard-task/SKILL.md", output)
+        self.assertEqual(entries, git(self.root, "ls-files", "--stage").stdout.splitlines())
+        canonical.write_bytes(original)
+
+        code, output = self.run_generator("--write")
+        self.assertEqual(0, code, output)
+        entry = git(self.root, "ls-files", "--stage", "--", GENERATOR).stdout
+        self.assertEqual("100755", entry.split()[0], entry)
+        self.assert_clean()
+        code, output = self.run_generator("--check", "--staged")
+        self.assertEqual(0, code, output)
 
 
 if __name__ == "__main__":
