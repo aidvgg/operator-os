@@ -24,7 +24,9 @@ Written for this operation. These are the ones that carry write licences and ver
 
 ## Vendored reference library (24)
 
-Third-party craft skills for copy, page types, CRO and SEO, design and build, plus seven for planning and building code: `grill-me`, `grilling`, `to-spec`, `to-tickets`, `implement`, `tdd`, `setup-matt-pocock-skills` (all but `grilling` and `tdd` are user-invoked). Provenance and licence, one row per vendored item, the plan-and-build local corrections, plus the deliberately-skipped list: `VENDORED.md`. Licence and attribution files in tree: `LICENSE-mengto-skills` and `NOTICE-mengto.md` (the four MengTo-origin skills) and `grilling/LICENSE` (the seven plan-and-build skills). Ten of the twenty-four carry no licence text in tree; `VENDORED.md` records their licence as evidenced rather than asserting one.
+Third-party craft skills cover copy, page types, CRO and SEO, design and build. The seven for planning and building code are `grill-me`, `grilling`, `to-spec`, `to-tickets`, `implement`, `tdd` and `setup-matt-pocock-skills`. All but `grilling` and `tdd` are marked user-invoked. See `VENDORED.md` for each skill's provenance, the local corrections and the deliberately skipped skills.
+
+Four skills share `LICENSE-mengto-skills` and `NOTICE-mengto.md`. The seven plan-and-build skills share `grilling/LICENSE`. The other thirteen of the twenty-four have no licence text in the tree. The evidence for each is in `VENDORED.md`.
 
 They are reference-tier. First-party doctrine wins every conflict (precedence, voice, pricing policy, send authority), none of them carries a `knowledge/` write licence, and none of them can authorize a send.
 

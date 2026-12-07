@@ -123,7 +123,8 @@ Before implementation:
 5. If the operator approved the ΔLOC budget (recorded in `loc-budget.json` under `knowledge/ops/`, asked at
    first setup and wired at session start), record the budget N from
    [`references/delta-loc-budget.md`](references/delta-loc-budget.md). The default is the approved
-   number and only the user raises it. N covers the whole build, every ticket together.
+   number and only the user raises it. Record the build's base commit before the first ticket.
+   N covers the whole build, every ticket together.
 6. Move the task to `READY` only when every criterion is falsifiable and no product decision is
    hiding inside implementation.
 
@@ -149,18 +150,19 @@ slices. The builder may add implementation tests, but changes to protected surfa
 contract revision and an explicit reason before implementation continues.
 
 After each slice, run the narrowest relevant checks. Before evaluation, run the unified task gate
-and, when the operator approved the ΔLOC budget,
-`python3 skills/run-coding-session/scripts/loc_budget.py check --repo <target>`, then inspect the
-diff for scope drift, placeholders, duplicated patterns, unhandled states, public contract changes,
-and unrelated edits. Fit an overrun by deleting what the change made obsolete, never by cutting
-tests or required behavior.
+and, when the operator approved the ΔLOC budget, run
+`python3 skills/run-coding-session/scripts/loc_budget.py check --base <commit> --repo <target>`.
+Use the build's recorded base commit so the measurement includes every builder's tickets. A plain
+`check` uses a session baseline when one exists. Inspect the diff for scope drift, placeholders,
+duplicated patterns, unhandled states, public contract changes and unrelated edits. Fit an overrun
+by deleting what the change made obsolete, never by cutting tests or required behavior.
 
 When a failure exposes a reusable quality rule, encode the rule as a test, lint, fixture, template,
 or evaluator criterion in the same task where practical. A prose reminder alone does not close the
 failure class.
 
-**Complete when:** the intended behavior works, the repository is green, ΔLOC is within budget when
-the budget is installed, and the diff contains only contract-owned changes.
+**Complete when:** the intended behavior works, the repository is green, the whole build fits any
+budget the operator approved, and the diff contains only contract-owned changes.
 
 ## 7. Evaluate with fresh context
 

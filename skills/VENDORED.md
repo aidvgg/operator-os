@@ -181,12 +181,19 @@ a vendored file disagree, the note wins here.
    this operating repository, the session that spawned the builder commits, never the subagent.
    The commit protocol in `CLAUDE.md` says this for a subagent's `knowledge/` write;
    `run-coding-session` applies the same rule to a builder's code.
-5. **Where specs and tickets go.** `to-spec` and `to-tickets` publish to an issue tracker set up by
-   `setup-matt-pocock-skills`. Here they write plain files in the task's folder unless the operator
-   names an issue tracker for that repository, so their prompt to run the setup skill first does not
-   apply to the default.
-6. **Missing reference.** `tdd` points at a `codebase-design` skill for module and seam vocabulary.
-   That skill is not shipped here, so the reference is inert.
+5. **Specs, tickets and labels.** With no named tracker, `to-spec` writes `spec.md` in the task
+   folder and `to-tickets` writes `issues/<NN>-<slug>.md` there. Skip tracker setup and use the
+   ticket's `Status:` line. With a named tracker, use its existing setup or configure it once.
+   This library omits `triage`, so setup can finish without creating `docs/agents/triage-labels.md`.
+   Use the operator's equivalent of `ready-for-agent`, or create that label during tracker setup
+   if needed. A tracker without labels can carry the status in the issue body. Continue with
+   the chosen workflow even when the label file is absent. In templates that refer to
+   `wayfinder`, use the tracker's own parent and blocker links to find the next ready ticket.
+6. **Design vocabulary.** For `tdd`'s reference to `codebase-design`, agree on the public
+   interface and test seam using the target's own terms. The domain template also refers to
+   `domain-modeling`, `grill-with-docs` and `improve-codebase-architecture`. These skills are
+   absent here. Read the target's glossary and decision records where they exist, use the
+   interview to settle an open term, and record the agreed term or decision in its existing owner.
 7. **Target instructions.** `setup-matt-pocock-skills` adds an `## Agent skills` section to the
    target's `CLAUDE.md` or `AGENTS.md`. It edits the target's agent instructions only after showing
    the operator the draft. When the target is this operating repository, that file is `CLAUDE.md`,

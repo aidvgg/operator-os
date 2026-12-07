@@ -6,13 +6,14 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
 
 ## [Unreleased]
 
-## [2.4.0] - 2026-11-14
+## [2.4.0] - 2026-12-08
 
 Two things in one release. The operator path (both guards, the git hooks, the doctor, the adapter
 generator, `scripts/read-context` and the proposal generator) now works on native Windows under Git
-for Windows, and a new `windows` CI job runs its checks. And `run-coding-session` now plans and
-builds with an interview, a spec and tickets, using seven vendored plan-and-build skills. Existing
-Codex clones must re-arm hook trust because `.codex/hooks.json` changed.
+for Windows. The new `windows` CI job exercises the guards, doctor, adapters, reader and line
+budget. The `run-coding-session` skill now plans and builds with an interview, a spec and tickets,
+using seven vendored plan-and-build skills. Existing Codex clones must re-arm hook trust because
+`.codex/hooks.json` changed.
 
 It also carries what was merged since 2.3.0: a local outreach report, a detailed weekly brief,
 more proposal table options and an optional add-on for a self-hosted Rakazo server.
@@ -22,14 +23,13 @@ more proposal table options and an optional add-on for a self-hosted Rakazo serv
 What an existing operator must act on when taking this release. The procedure is in `SETUP.md`,
 section 7, Upgrades.
 
-- Windows, hook line endings. After merging the tag the hooks are already stored LF and no step is
-  needed. After the patch path (a copy with no shared history), run `git ls-files --eol .githooks/`
-  and, if any line does not show `w/lf`, run the two commands `SETUP.md` section 7 step 3 gives.
+- On Windows, run `git ls-files --eol .githooks/` after either a merge or a patch upgrade. If a hook
+  shows `w/crlf`, run both commands in `SETUP.md` section 7 to check out the hooks with LF endings.
 - Windows, Python. The git hooks fall back to `python`; the agent guards are started with `python3`
   by the host hook commands and do not fall back. Make sure `python3` is a real Python 3.9 or newer,
   not the Microsoft Store alias, or the guards do not start. `scripts/repo-doctor` prints a soft
   `guard-python3` line when it cannot confirm, within 5 seconds, that `python3` is one.
-- Codex: `.codex/hooks.json` changed, so re-arm hook trust in `/hooks` (step 7 of the procedure).
+- Re-arm the changed project hooks in `.codex/hooks.json` through Codex's `/hooks`.
 - `run-coding-session` works differently. Its interview has no question cap, a build commits once
   per accepted ticket, and one fresh evaluator judges the finished build. The coding row of the task
   table in `CLAUDE.md` and the skill's summary bullet there both changed; if you edited either,
@@ -38,19 +38,20 @@ section 7, Upgrades.
   them (`grill-me`, `to-spec`, `to-tickets`, `implement`, `setup-matt-pocock-skills`) are marked to
   run only when you ask for them by name or when `run-coding-session` reaches their step; `grilling`
   and `tdd` can be started by the model.
-- The net line budget now asks. Your instance has no approval record yet, so the next session's
-  start prints one line telling the agent to ask you for a budget number (300 is the default) or a
-  no. Answer it, or record it yourself with
-  `python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by NAME` or
-  `--decline --by NAME`, and commit `knowledge/ops/loc-budget.json`. An approved record wires what is
-  missing on each machine at its next session start; a hand install from an earlier release is
-  recognised and not duplicated. A decline leaves an earlier hand install in place; remove its hooks
-  and pointers by hand if you want it gone. The Codex session-start entry is part of the
-  `.codex/hooks.json` change above, so the one re-arm of hook trust covers it. One budget covers
-  the whole build, every ticket together.
-- First publish. Pushing the template's whole history to an empty remote for the first time is
-  refused by the push scan on older commits (`agent-adapter-check-broken`), on every platform.
-  `SETUP.md` section 5, The escape hatch, item 3, has the sanctioned remedy.
+- If your instance has no line budget record, a Claude Code or Codex session asks for a number
+  (300 by default) or a decline. Grok Build has no budget prompt at session start. To record either
+  answer, run `python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by NAME`
+  or use `--decline --by NAME`, then commit `knowledge/ops/loc-budget.json`. With approval, the
+  next ensure recognizes a hand install and, on Windows, replaces an old bare script command in
+  place with one that names the interpreter. In Codex, use `/hooks` to trust the new user-level
+  SessionStart and Stop entries as well as the project hooks.
+- A later decline silences installed budget hooks. For permanent removal, keep the decline
+  recorded. Delete just the `loc_budget.py` hook entries from Claude Code's `settings.json` and
+  Codex's `hooks.json`, and the budget rule pointers from their user-level `CLAUDE.md` and
+  `AGENTS.md`, respectively.
+- A first push of this template's full history to an empty remote exceeds the 50-commit cap.
+  After splitting the range, the scan can refuse older registries with `agent-adapter-check-broken`.
+  `SETUP.md` section 5, The escape hatch, item 3, gives the split and the dated exception.
 - Existing operators can say “update my operating preferences” to change individual
   settings. Keep your personal files and identity edits when merging. The demo
   tracker stays fictional. See [local outreach setup](SETUP.md#local-outreach-setup).
@@ -64,10 +65,9 @@ section 7, Upgrades.
   treated as absolute, so an 8.3 short spelling was never resolved to the protected long name; on
   Windows a command holding a backslash is now also read with the backslash as a literal separator,
   and drive-anchored globs are resolved like POSIX absolute ones. Both changes only add hits.
-  `scripts/test-git-guard` is unchanged and passes all 412 assertions on Windows and Linux.
-- On Windows the env guard also allowed a key-file path spelled the way Git Bash and Cygwin spell a
-  drive (`/c/...`, any drive letter in either case, `/cygdrive/c/...` and `/proc/cygdrive/c/...`) or
-  by the file's 8.3 short name (such as `ENV~1.LOC`); it now denies them. Wherever it resolves a
+  The same 412 assertions in `scripts/test-git-guard` cover Windows and Linux.
+- On Windows the env guard checks Git Bash drive-letter paths (`/c/...`, any drive letter in either
+  case), Cygwin drive spellings and a protected file's 8.3 short name. Wherever it resolves a
   path, a glob or a `cd` target, the guard also judges the Git Bash reading of it: the path is first
   resolved as a POSIX path from the Git Bash root, so parent segments and the root itself count
   (`/c/../c/...`, `/usr/bin/../../c/...`, `cd /; cat c/...`), and then read as a drive path. A
@@ -88,24 +88,23 @@ section 7, Upgrades.
 - A party that controls the hook process's environment or Python path can defeat the guards, at this
   release and before it (a module placed on `PYTHONPATH` already could). The guards are a floor
   under command envelopes, not a fence.
-- Both guard hooks read their input as strict UTF-8 and drop one leading byte-order mark. Windows
-  PowerShell 5.1, which Codex runs hooks through on Windows, puts that mark before hook input, so
-  both guards had denied every Codex call there. A marked envelope now gets the verdict of the same
-  envelope without the mark; every other malformed input still denies, including invalid UTF-8, a
-  mid-body mark, a UTF-16 body and an empty body. Input with two marks (PowerShell set to UTF-8
-  output) still denies.
+- Windows PowerShell 5.1 can prefix hook input with a UTF-8 byte-order mark. Both guards strip one
+  leading mark before parsing. They refuse invalid UTF-8, input that Python cannot parse as JSON,
+  and a parsed value that is not an object. Python's JSON parser accepts `NaN` and `Infinity`.
 - Not verified: Codex and Grok Build actually running the guard hooks on Windows (whether Codex
   honours `commandWindows`, and `.grok/hooks/guards.json` keeps its POSIX-only form); the first
   hosted run of the new `windows` CI job; Python older than 3.13 on Windows.
-- The env guard is a floor under command envelopes, not a fence. It reads a command the way a POSIX
-  shell would, plus on Windows the literal-backslash, Git Bash and short-name readings above. These
-  classes of spelling stay outside it, one example each: PowerShell and cmd syntax is not parsed, so
-  their own path forms pass, the extended-length (`\\?\C:\...`) and administrative-share
-  (`\\localhost\C$\...`) spellings among them; a name or path built at run time by a variable, a
-  command or arithmetic substitution or a path-joining command is not resolved, on every platform
-  (`cat "$(pwd)"/.e*`); Git Bash mount points other than the drive letters are not mapped (`/tmp/...`
-  for a checkout under the Windows temp folder); and a wildcard written against a short name is not
-  resolved (`cat ENV~1.*`). The floor-not-fence limit in `SETUP.md` section 5 applies.
+- The env guard inspects command text. PowerShell and cmd path forms, including extended-length
+  paths and administrative shares, can pass. Names assembled at run time can pass on any platform.
+  Git Bash mount points other than drive letters and wildcard matches against 8.3 names are also
+  outside its coverage. On every platform a wildcard attached to a redirection or inside a quoted
+  command string can stay part of one word. For example, the guard can miss the filename the shell
+  selects for `cat`'s redirected input. See the filesystem access controls in `SETUP.md` section 5.
+- On Windows the guard judges relative names from the repository root, even when the tool's working
+  folder is elsewhere. It refuses a protected file's short alias inside a quoted string just as it
+  would its literal name. More than 64 distinct short-looking names also trigger a refusal.
+  A `cd` to another drive followed by a pattern with `..` can be refused with the reason
+  `[internal error, failing closed]`.
 
 ### Changed
 
@@ -127,31 +126,31 @@ section 7, Upgrades.
   never ran. `install_loc_budget.py` with no argument now runs the ensure step instead of
   installing. The checker's default budget is the approved number, and 300 without an approved
   record; a `LOC_BUDGET` value that is not a whole number from 1 to 999999999 is ignored with one
-  line. The installed hook command names `python3`, so it starts under Windows PowerShell as well as
-  Git Bash, and the hook accepts input that begins with a byte-order mark. A rule path holding a
-  space gets a plain-sentence pointer in `~/.claude/CLAUDE.md`, because an `@` import stops at
-  whitespace. Each user-level file is handled on its own: the first backup is kept, and a file that
-  cannot be read, parsed or written is skipped with one line that gives the true reason. A change is
-  written in full beside the file and then moved into place, so a failed write leaves the file
-  byte-identical, with no new backup or temporary file beside it. `SETUP.md`,
-  `CLAUDE.md`, `skills/README.md` and the skill and its reference say the same.
+  line. Installed commands start under Git Bash and Windows PowerShell even when the checkout path
+  contains an apostrophe. A Claude rule path containing a space gets a sentence in place of the old
+  `@` pointer. The installer reports an absent host folder when it finds neither host. For files it
+  changes, it saves the first copy, preserves Markdown bytes outside the rule pointer and serializes
+  the JSON hook settings anew.
+- Installer limits. A replaced Windows file inherits its folder's access rules and can lose explicit
+  file permissions. Concurrent installations can lose the first backup. A folder that forbids
+  deletion can retain a temporary file and backup. A 4,301-digit integer in JSON can stop the run,
+  and Python can write bytecode caches beside the scripts.
 - The `run-coding-session` registry trigger, the coding row of the `CLAUDE.md` task table, its skill
   summary bullet, `skills/README.md` and `SETUP.md` say the same thing as the skill.
 - On Windows, `scripts/sync-agent-adapters` and `scripts/repo-doctor` take "executable" and "100644"
   from the mode recorded in the git index, because the filesystem has no Unix modes (a path git does
   not track reads as a plain file). Elsewhere the filesystem mode is still the evidence. Both tools
   now build repository-relative paths with forward slashes on every platform.
-- `scripts/sync-agent-adapters` reads the git index once per run and every staged file through one
-  `git cat-file` process, so a check starts a fixed handful of git processes instead of several per
-  generated surface. A git process costs tens of milliseconds on Windows, and the per-surface reads
-  had put the staged check past the doctor's 10 second budget, which blocked commits there.
+- On the shipped tree, the staged adapter check uses three `git ls-files` calls to list index
+  modes, canonical skills and tracked paths, and one `git cat-file --batch` to read staged content.
 - The doctor's result cache is off on Windows, because uid and mode bits cannot prove the cache
   private there; every run scans in full.
 - Both git hooks pick `python3`, fall back to `python`, require 3.9 or newer and block with a plain
   message when neither qualifies. They run the doctor with `-X utf8`.
 - On Windows the push scan makes its throwaway checkout of each commit with `core.symlinks=false`,
   passed to that one command only, so a tracked symlink no longer needs a privilege most accounts
-  lack. The live tree's setting, the range, the 50-commit cap and every exit message are unchanged.
+  lack. The scan still uses the 50-commit cap and now reports when it cannot find Python 3.9 or
+  newer on `PATH`.
 - `.codex/hooks.json`: each hook gains a `commandWindows` form beside its unchanged POSIX `command`.
   The three session-start hooks end in `; exit 0` there, because PowerShell 5.1 cannot parse `|| true`.
 - The vendored library grows from 17 to 24 skills. `CLAUDE.md`, `skills/README.md` and `SETUP.md`
@@ -178,8 +177,8 @@ section 7, Upgrades.
   github.com/mattpocock/skills at commit `5863806dd4e15c63174bee4e7515a4256792ecfa`, MIT, with the
   upstream licence text at `skills/grilling/LICENSE`. All seven have registry rows on both hosts;
   the five above set `user_invoked`. `skills/VENDORED.md` holds their provenance, the one
-  modification (the added licence file) and seven local corrections that say how this repository
-  reads them.
+  modification (the added licence file) and seven local corrections. The vendored adapters direct
+  readers to apply those corrections before following the upstream instructions.
 - `scripts/test-windows-guards`: worker verdict parity, deny on a stuck, failed or malformed worker
   or on an answer without the call's secret,
   the in-process path where the alarm exists, the byte-order-mark cases through the real hook files,
@@ -192,8 +191,9 @@ section 7, Upgrades.
   disagreement caught, unflagged rows unchanged, flagged rows carrying it), the Windows mode
   rule, the verdicts of the staged check, and a cap on the git processes one run may start.
 - A `windows` CI job on `windows-latest`: the guard suite, the Windows guard suite, the doctor, the
-  adapter check, the adapter suite and a `scripts/read-context` smoke in both slash spellings. The
-  developer suites that need symlink privilege, `os.getuid` or the Unix-only `termios` module, or
+  adapter check, the adapter suite, the line budget tests and a `scripts/read-context` smoke in
+  both slash spellings. The developer suites that need symlink privilege, `os.getuid` or the
+  Unix-only `termios` module, or
   that start an extensionless script or shell stub as a program, stay Linux-only, and the workflow
   names them. The Linux job keeps every step and gains the two new suites.
 - A read-only local CSV or Excel outreach report with dated follow-ups and source gaps.
@@ -213,11 +213,21 @@ section 7, Upgrades.
 - `scripts/loc-budget-ensure`, the session-start entry that runs the ensure step, wired as a third
   `SessionStart` entry in `.claude/settings.json` and `.codex/hooks.json` (with its `commandWindows`
   form). `skills/onboard` gains step E5, which asks for the number or a no and records it.
-- `skills/run-coding-session/scripts/test_install_loc_budget.py`, and new cases in
-  `test_loc_budget.py`, all run against a throwaway home folder and record.
+- The installer tests keep their script copies, homes and approval records in temporary directories
+  even when the path contains spaces. The checker tests measure disposable repositories with their
+  own session state.
 
 ### Fixed
 
+- A failed approval or decline preserves the previous line budget record, and
+  `loc_budget.py check --base <commit>` measures all tickets together against the approved budget.
+- On Windows, `python scripts/sync-agent-adapters --write` repairs the Git index modes it checks,
+  including the generator's own executable bit in repositories created from copied files.
+- On Windows, the doctor and clock read UTF-8 regardless of the code page, the doctor accepts
+  checkout paths with non-ASCII letters, the reader refuses paths that escape through a junction,
+  and the proposal and invoice generators find Chrome in its standard locations.
+- Both guard hooks now refuse a JSON value that is not an object, and the Windows env guard counts
+  each distinct short-looking name once toward its limit of 64.
 - On a Windows checkout with `core.autocrlf=true` an operator could not regenerate the views or get
   a clean doctor, because both tools read file modes from the filesystem and built backslash paths
   that matched nothing. The fixes are under Changed.

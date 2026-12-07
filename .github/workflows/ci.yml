@@ -100,15 +100,19 @@ jobs:
           find skills -path "*/scripts/*.js" -print0 \
             | xargs -0 -I{} node --check "{}"
 
-  # The operator path on an ordinary Windows checkout: the runner's default line-ending settings
-  # (Git for Windows' autocrlf), so the .gitattributes rule that keeps the hooks LF and the index-mode rule that
-  # stands in for Unix file modes are both exercised. Scripts are extensionless, so each is started
-  # through the interpreter (`python scripts/<name>`); Windows cannot run them as programs.
+  # The Windows job uses the runner's default Git line-ending settings. It starts extensionless
+  # Python scripts through the interpreter and checks executable modes in the Git index.
+  # Repository Git hooks run during local commits and pushes.
   # Linux-only, by design: test-doctor-start-cache and test-read-context need symlink privilege
   # (and os.getuid), test-agent-mutate needs the Unix-only termios module, test-artifact-receipt,
   # test-extract-pdf-text, test-transcribe-media, test-scan-transcript-loops and
-  # test-invoice-arithmetic start an extensionless script or a shell stub as a program. The other
-  # developer suites, the compile step and the node check are not operator path and run above.
+  # test-invoice-arithmetic start an extensionless script or a shell stub as a program.
+  # test-funnel also starts an extensionless program and uses openpyxl for workbook fixtures.
+  # test-operator-workflows and test-horizon cover daily workflows in the Linux developer job.
+  # test-proposal-layout uses that job's Node installation to check the generated proposal HTML.
+  # test-rakazo-host needs Unix pseudo-terminals and executable stand-ins. test-agent-git links
+  # its wrapper and interpreter into PATH and runs an extensionless git stand-in.
+  # The other developer suites, compile step and Node check run in the Linux job.
   windows:
     runs-on: windows-latest
     # The guard suite takes about a minute and the adapter suite about a minute and a half on a
@@ -139,6 +143,9 @@ jobs:
 
       - name: Run agent adapter fixtures
         run: python scripts/test-agent-adapters
+
+      - name: Run line budget tests
+        run: python -m unittest discover -s skills/run-coding-session/scripts -p 'test_*.py'
 
       # Each page is one JSON line, and a complete page names the end marker. The nested path is
       # read in both slash spellings.

@@ -31,8 +31,10 @@ the two disagree on a path or a command, check the tree, fix the wrong one, and 
 5. **Stop on a real failure.** If a command exits non-zero or a file you expected is not there,
    stop, show the exact output, and ask. Do not improvise around it and do not continue to the
    next step as if it passed.
-6. **Repo writes only, no sends, no push.** A fresh setup ends with one commit on the local
-   branch. Preference-only updates stay local and uncommitted. This skill never pushes, creates a remote or sends anything.
+6. **Keep writes in the repo except for an approved line budget.** Only a number approved in E5
+   authorizes the installer to update the user's Claude Code and Codex rule and hook files. A fresh
+   setup ends with one local commit. Preference-only updates stay local and uncommitted. This skill
+   never pushes, creates a remote or sends anything.
 7. **No em dashes** in anything you write, to the person or into a file. Comma, period, or a
    single hyphen.
 8. **Do not edit these:** `SETUP.md`, `GUIDE.md`, `README.md`, `CHANGELOG.md`,
@@ -369,10 +371,10 @@ to a limit on how many lines one coding task may add. Do you want that limit, an
 For a number N run
 `python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by "<FULL_NAME>"`;
 for a no run the same script with `--decline --by "<FULL_NAME>"`. Leave out `--by` when answer 1
-was skipped. Approving also wires the budget into the user-level files under `~/.claude` and
-`~/.codex`, keeping the first copy of each; show the person the lines it printed. The record it
+was skipped. Approving also wires existing user-level host directories (`~/.claude` and
+`CODEX_HOME`, which defaults to `~/.codex`). Show the person the installer's output. The record it
 writes, `loc-budget.json` under `knowledge/ops/`, goes into the first snapshot with the rest of
-`knowledge/`. A "skip" runs nothing and leaves no record, so the next session asks again.
+`knowledge/`. A "skip" leaves no record. Claude Code or Codex will ask again at session start.
 
 ## F. Verification, then the first snapshot
 
@@ -431,7 +433,7 @@ Plain text, short, in this order:
 
 - It does not push, create a remote, or touch anything outside this folder, with one exception:
   when the person approves a line budget in E5, the approve command wires it into the user-level
-  files under `~/.claude` and `~/.codex`.
+  files described in E5.
 - It does not set up rclone, launchd jobs, Chrome, node or provider keys; it names them.
 - It does not grant any `knowledge/` licence beyond this one-time rebrand and wipe; after the
   commit, the normal write rules in `CLAUDE.md` apply.

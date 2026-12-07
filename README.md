@@ -155,10 +155,10 @@ these for you and tells you what is missing.
 - **node** (any current LTS). Both PDF generators (`skills/proposal-creator` and
   `skills/invoice-creator`) are JavaScript run by node. `npm install` is needed only for the legacy
   `.docx` path.
-- **Google Chrome** or Chromium for the PDF generators. Both generators search the default macOS
-  and Linux install paths (`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`);
-  set `CHROME_BIN` when yours lives elsewhere. Both generators are run by **node** and need no
-  `npm install`.
+- **Google Chrome** or Chromium for the PDF generators. Both search the standard Windows Chrome
+  locations under `ProgramFiles`, `ProgramFiles(x86)` and `LOCALAPPDATA`, the default macOS
+  location, and the Linux paths for `google-chrome`, `google-chrome-stable`, `chromium` and
+  `chromium-browser`. Set `CHROME_BIN` to use a different executable.
 - **poppler** (`pdfinfo`, `pdftotext`, `pdffonts`) for `scripts/pdf-check`.
 - **rclone** plus a configured cloud remote, only if you use the encrypted off-site backup.
 - **Docker** on a Linux host that stays on, only if you use the optional Rakazo add-on
