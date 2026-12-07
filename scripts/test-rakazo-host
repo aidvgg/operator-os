@@ -1,0 +1,1402 @@
+#!/usr/bin/env python3
+"""Exercise the Rakazo host command through its command line, with stand-in docker and curl on the path.
+
+No Docker, no network, no real settings file: every docker or curl call lands in a stand-in that records
+its arguments, the account and port variables in its environment (a digest in place of the password) and
+what it read from its input, and plays back the output, error text and exit status a test planned for the
+first call whose words match, after running a shell command the plan may name.
+
+A `docker exec -u rakazo <name> <command...>` call that no plan answers runs its command for real on this
+machine, with HOME set to a temporary folder that plays the bots' computer's home and the computer's /srv
+and /opt mapped into a temporary folder that plays its root, so the links, files, modes and git settings the
+computer step makes are really made and really tested. The one exception is the Python environment's `uv`
+set step, which needs a network: the stand-in creates a `bin/python` there that exits 0.
+"""
+import hashlib
+import datetime
+import io
+import json
+import os
+import pty
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/rakazo-host"
+SETTINGS_NAME = ".env"
+COMPOSE_NAME = "docker-compose.images.yml"
+SECRET = b"SESSION_SECRET=made-up-fixture-value-41d8"
+PASSWORD = "plain-fixture-password-63"
+STAND_IN = """#!{python}
+import hashlib, json, os, select, subprocess, sys, time
+data = b""
+if not os.isatty(0) and select.select([0], [], [], 2)[0]:
+    data = os.read(0, 1 << 20)
+names = ("OWNER_EMAIL", "OWNER_PASSWORD", "RAKAZO_WEB_PORT", "RAKAZO_API_PORT")
+prog = os.path.basename(sys.argv[0])
+env = {{k: os.environ[k] for k in names if k in os.environ}}
+if "OWNER_PASSWORD" in env:
+    env["OWNER_PASSWORD"] = hashlib.sha256(env["OWNER_PASSWORD"].encode()).hexdigest()
+with open(os.environ["STAND_IN_LOG"], "a") as log:
+    log.write(json.dumps({{"prog": prog, "argv": sys.argv[1:], "tty": os.isatty(0),
+                          "stdin": data.decode("utf-8", "replace"), "env": env}}) + "\\n")
+answer = {{}}
+if os.path.exists(os.environ.get("STAND_IN_PLAN", "")):
+    with open(os.environ["STAND_IN_PLAN"]) as fh:
+        words = " ".join([prog] + sys.argv[1:])
+        answer = next((a for a in json.load(fh) if a["match"] in words), {{}})
+if answer.get("run"):
+    subprocess.run(answer["run"], shell=True, stdin=subprocess.DEVNULL)
+time.sleep(answer.get("sleep", 0))
+if answer.get("done"):  # reached only by a stand-in that was not cut short
+    open(answer["done"], "w").close()
+if not answer and prog == "docker" and sys.argv[1:4] == ["exec", "-u", "rakazo"]:
+    root = os.environ["STAND_IN_ROOT"]
+    command = [root + a if a.startswith(("/srv", "/opt")) else a for a in sys.argv[5:]]
+    if "uv venv" in " ".join(command):
+        os.makedirs(os.path.join(command[-1], "bin"), exist_ok=True)
+        python = os.path.join(command[-1], "bin", "python")
+        with open(python, "w") as fh:
+            fh.write("#!/bin/sh\\nexit 0\\n")
+        os.chmod(python, 0o755)
+        sys.exit(0)
+    sys.exit(subprocess.run(command, stdin=subprocess.DEVNULL,
+                            env=dict(os.environ, HOME=os.environ["STAND_IN_HOME"])).returncode)
+if answer.get("out"):
+    with open(answer["out"], "rb") as fh:
+        sys.stdout.buffer.write(fh.read())
+sys.stderr.write(answer.get("err", ""))
+sys.exit(int(answer.get("exit", os.environ.get("STAND_IN_EXIT", "0"))))
+"""
+DUMP = b"PGDMP fixture dump bytes 5c0e"
+COMPOSE_DUMP = ["exec", "-T", "postgres", "sh", "-c", 'pg_dump -Fc -U "$POSTGRES_USER" "$POSTGRES_DB"']
+ARCHIVE_VOLUME = ["run", "--rm", "--network", "none", "-v", "rakazo_appdata:/data:ro", "busybox:1",
+                  "tar", "czf", "-", "-C", "/", "data"]
+LIST_DUMP = ["exec", "-T", "postgres", "pg_restore", "--list"]
+SUPERVISOR = "rakazo-supervisor-1"
+
+
+class RakazoHost(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.home = self.dir / "home"
+        self.stack = self.home / "rakazo"
+        self.stack.mkdir(parents=True)
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        for name in ("docker", "curl"):
+            stand_in = self.bin / name
+            stand_in.write_text(STAND_IN.format(python=sys.executable))
+            stand_in.chmod(0o755)
+        self.log = self.dir / "docker-calls.jsonl"
+        self.plan = []
+        self.env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "HOME": str(self.home),
+                    "STAND_IN_LOG": str(self.log), "STAND_IN_PLAN": str(self.dir / "plan.json")}
+        self.backups = self.home / "backups" / "rakazo"
+        self.box_home = self.dir / "computer-home"
+        self.box_home.mkdir()
+        self.env["STAND_IN_HOME"] = str(self.box_home)
+        self.root = self.dir / "computer-root"
+        self.clone("srv/operator-os")
+        self.env["STAND_IN_ROOT"] = str(self.root)
+
+    def clone(self, mount):
+        """A clone mounted at /`mount` inside the computer, holding the wrapper."""
+        (self.root / mount / "scripts").mkdir(parents=True)
+        (self.root / mount / "scripts/agent-git").write_text("#!/bin/sh\n")
+        (self.root / mount / "scripts/agent-git").chmod(0o755)  # executable, as in a real clone
+
+    def answer(self, match, out=b"", exit=0, sleep=0, err="", run=None, done=None):
+        """Make the first stand-in call whose words hold `match` run `run`, wait `sleep` seconds, create the file
+        `done` if one is named, print `out` and `err`, exit `exit`."""
+        out_file = self.dir / f"answer-{len(self.plan)}"
+        out_file.write_bytes(out)
+        self.plan.append({"match": match, "out": str(out_file), "exit": exit, "sleep": sleep, "err": err, "run": run,
+                          "done": done})
+        (self.dir / "plan.json").write_text(json.dumps(self.plan))
+
+    def volume_archive(self, files=(("data/homes/notes.txt", b"made-up note\n"),)):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+            for name, content in files:
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+        return buffer.getvalue()
+
+    def healthy_backup(self, entries=3):
+        self.answer("pg_dump", DUMP)
+        self.answer("tar czf", self.volume_archive())
+        self.answer("pg_restore --list", "".join(f"{n}; 2615 {n} SCHEMA - public\n" for n in range(entries)).encode())
+
+    def backup(self, *args, expected=0):
+        before = datetime.date.today().isoformat()
+        result = self.host("backup", *args, expected=expected)
+        return result, {before, datetime.date.today().isoformat()}
+
+    def listing(self, folder):
+        return sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+
+    def host(self, *args, expected=0, stdin=""):
+        result = subprocess.run([sys.executable, str(SCRIPT), *args], input=stdin, capture_output=True,
+                                text=True, env=self.env, cwd=self.dir)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        return result
+
+    def refused(self, *args, stdin=""):
+        result = self.host(*args, expected=1, stdin=stdin)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertTrue(lines[0].startswith("rakazo-host: "), lines[0])
+        return lines[0]
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def install(self, stack=None):
+        stack = stack or self.stack
+        stack.mkdir(parents=True, exist_ok=True)
+        (stack / SETTINGS_NAME).write_text("SIGNUPS_ENABLED=false\n")
+        (stack / COMPOSE_NAME).write_text("services: {}\n")
+        return ["compose", "-p", "rakazo", "--env-file", str(stack / SETTINGS_NAME), "-f", str(stack / COMPOSE_NAME)]
+
+    def settings(self, content):
+        self.install()
+        path = self.stack / SETTINGS_NAME
+        path.write_bytes(content)
+        path.chmod(0o644)
+        return path
+
+    def test_set_changes_a_listed_key_in_place_and_keeps_every_other_line(self):
+        path = self.settings(b"# made by the installer\r\n" + SECRET + b"\nWEB_ORIGIN=http://localhost:3000\n\nLOG_LEVEL=warn\n")
+        result = self.host("set", "WEB_ORIGIN=https://bots.example.test")
+        self.assertEqual(path.read_bytes(), b"# made by the installer\r\n" + SECRET +
+                         b"\nWEB_ORIGIN=https://bots.example.test\n\nLOG_LEVEL=warn\n")
+        self.assertEqual(result.stdout, "WEB_ORIGIN set\n")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_set_collapses_duplicates_of_a_key_to_one_line(self):
+        path = self.settings(b"export SIGNUPS_ENABLED=true\n" + SECRET + b"\nSIGNUPS_ENABLED=true\n")
+        self.host("set", "SIGNUPS_ENABLED=false")
+        self.assertEqual(path.read_bytes(), b"SIGNUPS_ENABLED=false\n" + SECRET + b"\n")
+
+    def test_set_appends_a_key_the_file_lacks(self):
+        path = self.settings(SECRET)
+        self.host("set", "RAKAZO_HOST=bots.example.test")
+        self.assertEqual(path.read_bytes(), SECRET + b"\nRAKAZO_HOST=bots.example.test\n")
+
+    def test_set_reports_a_key_already_right_as_unchanged(self):
+        path = self.settings(b"LOG_LEVEL=warn\n" + SECRET + b"\n")
+        result = self.host("set", "LOG_LEVEL=warn", "RAKAZO_WEB_PORT=8088")
+        self.assertEqual(result.stdout, "LOG_LEVEL unchanged\nRAKAZO_WEB_PORT set\n")
+        self.assertEqual(path.read_bytes(), b"LOG_LEVEL=warn\n" + SECRET + b"\nRAKAZO_WEB_PORT=8088\n")
+
+    def test_set_refuses_unlisted_keys_and_unsafe_values_and_changes_nothing(self):
+        original = b"LOG_LEVEL=warn\n" + SECRET + b"\n"
+        path = self.settings(original)
+        for pairs in (["SESSION_SECRET=replaced"], ["DATABASE_PASSWORD=replaced"], ["LOG_LEVEL"],
+                      ["WEB_ORIGIN=https://a.example.test\nSESSION_SECRET=replaced"], ["LOG_LEVEL=info #loud"],
+                      ["API_URL=it's"], ['API_URL="quoted"'], ["LOG_LEVEL=info", "API_URL=a'b"]):
+            with self.subTest(pairs=pairs):
+                line = self.refused("set", *pairs)
+                self.assertNotIn("made-up-fixture-value", line)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
+    def test_set_with_no_pairs_prints_the_usage_and_changes_nothing(self):
+        original = b"LOG_LEVEL=warn\n" + SECRET + b"\n"
+        path = self.settings(original)
+        self.assertIn("rakazo-host set KEY=VALUE", self.host("set", expected=1).stderr)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_a_set_refusal_never_repeats_a_value_or_a_malformed_argument(self):
+        original = b"LOG_LEVEL=warn\n" + SECRET + b"\n"
+        path = self.settings(original)
+        for pairs in (["LOG_LEVEL=", "fixture-private-value"], ["fixture-private-value"],
+                      ["fixture-private-value=x"], ["LOG_LEVEL=fixture-private-value #"]):
+            with self.subTest(pairs=pairs):
+                self.assertNotIn("private", self.refused("set", *pairs))
+                self.assertEqual(path.read_bytes(), original)
+
+    def test_set_replacing_a_key_changes_no_other_byte_and_adds_no_line_end_to_a_last_line(self):
+        path = self.settings(b"LOG_LEVEL=warn\n" + SECRET)
+        self.host("set", "LOG_LEVEL=info")
+        self.assertEqual(path.read_bytes(), b"LOG_LEVEL=info\n" + SECRET)
+
+    def test_a_set_whose_write_fails_leaves_no_copy_and_reports_no_key(self):
+        import resource
+        original = b"LOG_LEVEL=warn\n" + SECRET + b"\n" + b"# made by the installer\n" * 8
+        path = self.settings(original)
+        limit = len(original) // 2  # the new copy cannot be written whole
+
+        def small_files():
+            resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+        result = subprocess.run([sys.executable, str(SCRIPT), "set", "LOG_LEVEL=info"], capture_output=True, text=True,
+                                env=self.env, cwd=str(self.dir), preexec_fn=small_files)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(sorted(p.name for p in self.stack.iterdir()), [SETTINGS_NAME, COMPOSE_NAME])
+
+    def test_set_refuses_a_value_that_is_not_printable_or_holds_a_dollar_or_a_backslash(self):
+        original = b"LOG_LEVEL=warn\n" + SECRET + b"\n"
+        path = self.settings(original)
+        for value in ("info\x0bSESSION_SECRET=chosen", "info SESSION_SECRET=chosen", "info\x0cx", "info\x1ex",
+                      "info\x85x", "info\tx", "${SESSION_SECRET}", "a$b", "a\\b"):
+            with self.subTest(value=value):
+                self.assertNotIn("made-up-fixture-value", self.refused("set", "LOG_LEVEL=" + value))
+                self.assertEqual(path.read_bytes(), original)
+        self.host("set", "LOG_LEVEL=info")
+        self.assertEqual(path.read_bytes(), b"LOG_LEVEL=info\n" + SECRET + b"\n")
+
+    def test_set_refuses_an_argument_that_is_not_text_in_one_line_and_leaves_no_temporary_file(self):
+        path = self.settings(b"LOG_LEVEL=warn\n")
+        self.refused("set", b"LOG_LEVEL=caf\xe9")
+        self.assertEqual(path.read_bytes(), b"LOG_LEVEL=warn\n")
+        self.assertEqual(sorted(p.name for p in self.stack.iterdir()), [SETTINGS_NAME, COMPOSE_NAME])
+
+    def test_set_edits_a_settings_file_that_is_not_utf8_and_keeps_its_other_lines_byte_for_byte(self):
+        other = b"# caf\xe9 \x0b\x1c\xc2\x85 by the installer\r\n" + SECRET + b"\n"
+        path = self.settings(b"LOG_LEVEL=warn\n" + other)
+        self.host("set", "LOG_LEVEL=info")
+        self.assertEqual(path.read_bytes(), b"LOG_LEVEL=info\n" + other)
+
+    def test_set_changes_a_linked_settings_file_where_the_link_leads_and_keeps_the_link(self):
+        self.install()
+        kept = self.dir / "kept-elsewhere"
+        kept.mkdir()
+        real = kept / "rakazo-settings"
+        real.write_bytes(b"LOG_LEVEL=warn\n" + SECRET + b"\n")
+        real.chmod(0o600)
+        link = self.stack / SETTINGS_NAME
+        link.unlink()
+        link.symlink_to(real)
+        self.assertEqual(self.host("set", "LOG_LEVEL=info").stdout, "LOG_LEVEL set\n")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(real))
+        self.assertEqual(real.read_bytes(), b"LOG_LEVEL=info\n" + SECRET + b"\n")
+        self.assertEqual(real.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(p.name for p in self.stack.iterdir()), [SETTINGS_NAME, COMPOSE_NAME])
+        self.assertEqual([p.name for p in kept.iterdir()], [real.name])
+
+    def test_set_without_a_settings_file_says_to_prepare_first(self):
+        self.assertIn("prepare-only", self.refused("set", "LOG_LEVEL=info"))
+        self.assertEqual(list(self.stack.iterdir()), [])
+
+    def test_up_starts_the_default_stack_and_waits_for_health(self):
+        prefix = self.install()
+        self.host("up")
+        self.assertEqual([c["argv"] for c in self.calls()],
+                         [prefix + ["up", "-d", "--wait", "--wait-timeout", "600"]])
+
+    def test_the_stack_folder_follows_its_override(self):
+        prefix = self.install(self.dir / "elsewhere")
+        self.env["RAKAZO_DIR"] = str(self.dir / "elsewhere")
+        self.host("up")
+        self.assertEqual(self.calls()[0]["argv"][:7], prefix)
+
+    def test_a_child_never_reads_the_callers_input(self):
+        self.install()
+        self.host("up", stdin="the rest of a piped script\n")
+        self.assertEqual([(c["tty"], c["stdin"]) for c in self.calls()], [(False, "")])
+
+    def test_no_command_lets_a_child_read_the_callers_input(self):
+        fed = "the rest of a piped script 7e3\n"
+        self.install()
+        self.healthy_backup()
+        self.host("backup", stdin=fed)
+        self.host("drill", str(self.saved_backup()), stdin=fed)
+        inode = self.host_socket()
+        self.supervisor_running()
+        self.answer("ls -id", f"{inode + 7} /var/run/docker.sock\n".encode())
+        self.host("guard", stdin=fed)
+        self.awake()
+        self.host("computer", stdin=fed)
+        calls = self.calls()
+        self.assertGreater(len(calls), 20)
+        self.assertTrue(any(c["argv"] == self.RESTART for c in calls))
+        for call in calls:
+            self.assertNotIn(fed, call["stdin"])
+            self.assertFalse(call["tty"])
+
+    def test_a_failing_step_is_one_line_with_its_exit_status(self):
+        self.install()
+        self.env["STAND_IN_EXIT"] = "3"
+        line = self.refused("up")
+        self.assertIn("start the stack", line)
+        self.assertIn("exit status 3", line)
+
+    def test_no_docker_on_the_path_is_one_line(self):
+        self.install()
+        self.env["PATH"] = str(self.dir / "empty")
+        self.assertIn("docker", self.refused("up"))
+
+    def test_a_docker_that_cannot_start_is_one_line(self):
+        self.install()
+        (self.bin / "docker").write_text("#!/nonexistent/interpreter\n")
+        self.env["PATH"] = str(self.bin)
+        self.assertIn("start the stack", self.refused("up"))
+
+    def test_a_missing_compose_file_is_one_line_and_runs_nothing(self):
+        self.install()
+        (self.stack / COMPOSE_NAME).unlink()
+        self.assertIn(COMPOSE_NAME, self.refused("up"))
+        self.assertEqual(self.calls(), [])
+
+    def test_a_missing_stack_folder_is_one_line(self):
+        self.env["RAKAZO_DIR"] = str(self.dir / "never-installed")
+        self.assertIn("never-installed", self.refused("up"))
+        self.assertEqual(self.calls(), [])
+
+    def test_owner_refuses_without_a_terminal(self):
+        self.install()
+        self.assertIn("terminal", self.refused("owner", stdin="owner@example.test\n" + PASSWORD + "\n"))
+        self.assertEqual(self.calls(), [])
+
+    def at_terminal(self, *answers, before=()):
+        """Run `owner` with a pseudo-terminal as its controlling terminal, answering each prompt in turn.
+        `before` goes between the interpreter and the script on the command line."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            try:
+                os.chdir(str(self.dir))
+                os.execve(sys.executable, [sys.executable, *before, str(SCRIPT), "owner"], self.env)
+            finally:
+                os._exit(127)
+        transcript, answered = b"", 0
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if select.select([fd], [], [], 0.1)[0]:
+                try:
+                    chunk = os.read(fd, 1024)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    break
+                transcript += chunk
+            elif answered < len(answers) and transcript.count(b": ") > answered:
+                os.write(fd, answers[answered].encode() + b"\n")
+                answered += 1
+        else:
+            os.kill(pid, signal.SIGKILL)
+        os.close(fd)
+        status = os.waitpid(pid, 0)[1]
+        self.assertNotIn(b"Traceback", transcript)
+        return (os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1), transcript.decode("utf-8", "replace")
+
+    def files_holding(self, text):
+        return [p for p in self.dir.rglob("*") if p.is_file() and text.encode() in p.read_bytes()]
+
+    def test_owner_hands_the_account_to_the_bootstrap_by_environment_only(self):
+        prefix = self.install()
+        code, transcript = self.at_terminal("owner@example.test", PASSWORD, PASSWORD)
+        self.assertEqual(code, 0, transcript)
+        calls = self.calls()
+        self.assertEqual([c["argv"] for c in calls], [prefix + ["exec", "-T", "-e", "OWNER_EMAIL", "-e", "OWNER_PASSWORD",
+                                                                "api", "node", "dist/cli/bootstrap-owner.js"]])
+        self.assertEqual(calls[0]["env"], {"OWNER_EMAIL": "owner@example.test",
+                                           "OWNER_PASSWORD": hashlib.sha256(PASSWORD.encode()).hexdigest()})
+        self.assertFalse(calls[0]["tty"])
+        self.assertNotIn(PASSWORD, transcript)
+        self.assertEqual(self.files_holding(PASSWORD), [])
+
+    def test_owner_refuses_a_short_password_or_a_mismatch(self):
+        self.install()
+        for first, second in (("short-fixture-1", "short-fixture-1"), (PASSWORD, PASSWORD + "x")):
+            with self.subTest(first=first, second=second):
+                code, transcript = self.at_terminal("owner@example.test", first, second)
+                self.assertEqual(code, 1, transcript)
+                self.assertIn("rakazo-host: ", transcript)
+                self.assertEqual(self.calls(), [])
+                self.assertEqual(self.files_holding(first), [])
+
+    def test_owner_without_a_stack_fails_before_asking_anything(self):
+        code, transcript = self.at_terminal()
+        self.assertEqual(code, 1, transcript)
+        self.assertIn(f"rakazo-host: {self.stack / SETTINGS_NAME} is missing", transcript)
+        self.assertNotIn("email", transcript)
+
+    def test_owner_refuses_before_any_password_prompt_when_the_terminal_cannot_hide_input(self):
+        self.install()
+        echo_stays_on = ("import runpy, sys, termios\n"
+                         "real = termios.tcsetattr\n"
+                         "def tcsetattr(fd, when, attrs):\n"
+                         "    if not attrs[3] & termios.ECHO:\n"
+                         "        raise termios.error(5, 'made-up echo control failure')\n"
+                         "    return real(fd, when, attrs)\n"
+                         "termios.tcsetattr = tcsetattr\n"
+                         "sys.argv = sys.argv[1:]\n"
+                         "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        code, transcript = self.at_terminal("owner@example.test", before=("-c", echo_stays_on))
+        self.assertEqual(code, 1, transcript)
+        self.assertEqual(len([line for line in transcript.splitlines() if "rakazo-host: " in line]), 1, transcript)
+        self.assertNotIn("Password", transcript)
+        self.assertEqual(self.calls(), [])
+
+    def test_owner_answer_the_interpreter_rejects_is_one_line(self):
+        # A NUL in the email would reach the same refusal, but the line editor of input() at a terminal eats it.
+        self.install()
+        code, transcript = self.at_terminal("owner@example.test", PASSWORD + "\x00", PASSWORD + "\x00")
+        self.assertEqual(code, 1, transcript)
+        self.assertIn("rakazo-host: ", transcript)
+        self.assertEqual(self.calls(), [])
+
+    def test_owner_ended_at_a_prompt_is_one_line(self):
+        self.install()
+        code, transcript = self.at_terminal("\x04")
+        self.assertEqual(code, 1, transcript)
+        self.assertIn("rakazo-host: ", transcript)
+        self.assertEqual(self.calls(), [])
+
+    def test_backup_writes_a_checked_dated_folder_only_the_owner_can_read(self):
+        self.install()
+        self.healthy_backup(entries=3)
+        result, days = self.backup()
+        self.assertEqual(len(self.listing(self.backups)), 3, self.listing(self.backups))
+        folder = next(self.backups.iterdir())
+        self.assertIn(folder.name, days)
+        self.assertEqual(self.listing(self.backups), [folder.name, f"{folder.name}/appdata.tgz", f"{folder.name}/rakazo.dump"])
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((folder / "rakazo.dump").read_bytes(), DUMP)
+        with tarfile.open(folder / "appdata.tgz") as tar:
+            self.assertEqual(tar.getnames(), ["data/homes/notes.txt"])
+        for name in ("rakazo.dump", "appdata.tgz"):
+            self.assertEqual((folder / name).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        for words in (str(folder), "3 dump entries", "1 dated folder kept"):
+            self.assertIn(words, result.stdout)
+
+    def test_backup_dumps_archives_and_checks_through_docker(self):
+        prefix = self.install()
+        self.healthy_backup()
+        self.backup()
+        self.assertEqual([(c["argv"], c["stdin"]) for c in self.calls()],
+                         [(["volume", "inspect", "rakazo_appdata"], ""), (prefix + COMPOSE_DUMP, ""), (ARCHIVE_VOLUME, ""),
+                          (prefix + LIST_DUMP, DUMP.decode())])
+
+    def test_backup_refuses_when_the_app_volume_does_not_exist_and_archives_nothing(self):
+        self.install()
+        self.answer("volume inspect", exit=1)
+        self.healthy_backup()
+        self.assertIn("rakazo_appdata", self.refused("backup"))
+        self.assertEqual(self.listing(self.backups), [])
+        self.assertFalse(any("tar" in c["argv"] for c in self.calls()))
+
+    def test_backup_never_prunes_todays_folder_or_a_link_and_counts_in_good_grammar(self):
+        self.install()
+        self.healthy_backup()
+        target = self.dir / "kept-elsewhere"
+        target.mkdir()
+        (self.backups / "2099-01-01").mkdir(parents=True)
+        (self.backups / "2001-01-01").symlink_to(target)
+        result, days = self.backup("--keep", "2")
+        self.assertIn("2 dated folders kept", result.stdout)
+        result, days = self.backup("--keep", "1")
+        names = sorted(p.name for p in self.backups.iterdir())
+        today = [n for n in names if n in days]
+        self.assertEqual(len(today), 1, names)
+        self.assertEqual(names, sorted(["2001-01-01"] + today))
+        self.assertTrue(target.is_dir())
+        self.assertIn("1 dated folder kept", result.stdout)
+
+    def test_backup_keeps_the_newest_dated_folders_and_never_another(self):
+        self.install()
+        self.healthy_backup()
+        aside = ".2001-03-08.partial-ab12cd34.earlier"  # an earlier backup a failed same-day swap left aside
+        for name in ("2001-03-09", "2001-03-10", "2001-03-11", "notes", "2001-02-30", ".hidden", aside):
+            (self.backups / name).mkdir(parents=True)
+        (self.backups / "2001-03-11.txt").write_text("not a folder of backups\n")
+        result, days = self.backup("--keep", "2")
+        names = sorted(p.name for p in self.backups.iterdir())
+        today = [n for n in names if n in days]
+        self.assertEqual(len(today), 1, names)
+        self.assertEqual(names, sorted([".hidden", aside, "2001-02-30", "2001-03-11", "2001-03-11.txt", "notes"] + today))
+        self.assertIn("2 dated folders kept", result.stdout)
+
+    def test_backup_keeps_fourteen_dated_folders_by_default(self):
+        self.install()
+        self.healthy_backup()
+        old = [f"2001-04-{day:02d}" for day in range(1, 17)]
+        for name in old:
+            (self.backups / name).mkdir(parents=True)
+        result, days = self.backup()
+        names = sorted(p.name for p in self.backups.iterdir())
+        self.assertEqual(names[:13], old[-13:])
+        self.assertEqual(len(names), 14, names)
+        self.assertIn(names[13], days)
+        self.assertIn("14 dated folders kept", result.stdout)
+
+    def test_backup_replaces_a_complete_folder_of_the_same_day(self):
+        self.install()
+        self.healthy_backup()
+        today = self.backups / datetime.date.today().isoformat()
+        today.mkdir(parents=True)
+        (today / "rakazo.dump").write_bytes(b"an earlier dump")
+        (today / "left-over.txt").write_text("from an earlier run\n")
+        _, days = self.backup()
+        if len(days) > 1:
+            self.skipTest("the date changed during the run")
+        self.assertEqual(sorted(p.name for p in today.iterdir()), ["appdata.tgz", "rakazo.dump"])
+        self.assertEqual((today / "rakazo.dump").read_bytes(), DUMP)
+        self.assertEqual([p.name for p in self.backups.iterdir()], [today.name])
+
+    def test_backup_folder_follows_its_override(self):
+        self.install()
+        self.healthy_backup()
+        self.env["RAKAZO_BACKUPS"] = str(self.dir / "elsewhere")
+        _, days = self.backup()
+        self.assertFalse(self.backups.exists())
+        self.assertEqual(len([p for p in (self.dir / "elsewhere").iterdir() if p.name in days]), 1)
+
+    def test_a_failing_backup_step_adds_or_changes_no_dated_folder(self):
+        self.install()
+        for match, out, exit, step in (("pg_dump", b"half a dump", 5, "dump"), ("tar czf", b"half", 5, "archive"),
+                                       ("pg_restore --list", b"", 5, "check the dump"),
+                                       ("tar czf", b"not an archive at all", 0, "check the app volume archive")):
+            with self.subTest(step=step):
+                if self.backups.exists():
+                    subprocess.run(["rm", "-rf", str(self.backups)], check=True)
+                today = self.backups / datetime.date.today().isoformat()
+                today.mkdir(parents=True)
+                (today / "rakazo.dump").write_bytes(b"an earlier dump")
+                (self.backups / "2001-05-01").mkdir()
+                self.plan = []
+                self.answer(match, out, exit)
+                self.healthy_backup()
+                before = self.listing(self.backups)
+                line = self.refused("backup")
+                self.assertIn(step, line)
+                if exit:
+                    self.assertIn(f"exit status {exit}", line)
+                self.assertEqual(self.listing(self.backups), before)
+                self.assertEqual((today / "rakazo.dump").read_bytes(), b"an earlier dump")
+
+    def test_backup_refuses_a_keep_that_is_not_one_to_four_digits_of_at_least_one(self):
+        self.install()
+        for args in (["--keep", "0"], ["--keep", "-2"], ["--keep", "two"], ["--keep", "2.5"], ["--keep", "12345"],
+                     ["--keep", "9" * 5000], ["--keep", "３"], ["--keep", "0000"]):
+            with self.subTest(args=args[1][:8]):
+                self.assertIn("--keep", self.refused("backup", *args))
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.backups.exists())
+
+    def test_backup_in_the_wrong_shape_prints_the_usage(self):
+        self.install()
+        for args in (["--keep"], ["--keep", "3", "--keep", "4"], ["--keep", "1", "extra"], ["--fast"], ["3"]):
+            with self.subTest(args=args):
+                self.assertIn("rakazo-host backup [--keep N]", self.host("backup", *args, expected=1).stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.backups.exists())
+
+    def test_each_backup_run_works_in_a_hidden_owner_only_folder_of_its_own(self):
+        self.install()
+        today = datetime.date.today().isoformat()
+        other_run = self.backups / f".{today}.partial"
+        other_run.mkdir(parents=True)
+        (other_run / "rakazo.dump").write_bytes(b"another run's dump")
+        seen = self.dir / "seen.json"
+        look = (f"{sys.executable} -c \"import json, os, sys; d = sys.argv[1]; json.dump([[n, os.stat(os.path.join(d, n))"
+                f".st_mode & 0o777] for n in os.listdir(d)], open(sys.argv[2], 'w'))\" '{self.backups}' '{seen}'")
+        self.answer("pg_dump", DUMP, run=look)
+        self.healthy_backup()
+        _, days = self.backup()
+        if len(days) > 1:
+            self.skipTest("the date changed during the run")
+        during = [entry for entry in json.loads(seen.read_text()) if entry[0] != other_run.name]
+        self.assertEqual(len(during), 1, during)
+        self.assertTrue(during[0][0].startswith("."), during)
+        self.assertEqual(during[0][1], 0o700)
+        self.assertEqual((other_run / "rakazo.dump").read_bytes(), b"another run's dump")
+        self.assertEqual(sorted(p.name for p in self.backups.iterdir()), sorted([other_run.name, today]))
+
+    @unittest.skipIf(os.geteuid() == 0, "permissions do not bite for root")
+    def test_a_same_day_backup_whose_swap_fails_keeps_the_earlier_one(self):
+        self.install()
+        today = self.backups / datetime.date.today().isoformat()
+        today.mkdir(parents=True)
+        (today / "rakazo.dump").write_bytes(b"an earlier dump")
+        (today / "appdata.tgz").write_bytes(b"an earlier archive")
+        self.addCleanup(self.backups.chmod, 0o700)
+        self.answer("pg_restore --list", b"0; 2615 0 SCHEMA - public\n", run=f"chmod 500 '{self.backups}'")
+        self.healthy_backup()
+        self.refused("backup")
+        self.assertEqual(sorted(p.name for p in today.iterdir()), ["appdata.tgz", "rakazo.dump"])
+        self.assertEqual((today / "rakazo.dump").read_bytes(), b"an earlier dump")
+
+    @unittest.skipIf(os.geteuid() == 0, "permissions do not bite for root")
+    def test_a_same_day_backup_whose_move_in_fails_puts_the_earlier_one_back_and_leaves_nothing_else(self):
+        self.install()
+        today = self.backups / datetime.date.today().isoformat()
+        today.mkdir(parents=True)
+        (today / "rakazo.dump").write_bytes(b"an earlier dump")
+        (today / "appdata.tgz").write_bytes(b"an earlier archive")
+        self.addCleanup(subprocess.run, f"chmod -R u+w '{self.backups}'", shell=True)
+        # The new backup, inside this run's work folder, cannot move into another parent without write permission.
+        self.answer("pg_restore --list", b"0; 2615 0 SCHEMA - public\n", run=f"chmod 500 '{self.backups}'/.*.partial-*/*")
+        self.healthy_backup()
+        self.assertIn("ermission denied", self.refused("backup"))
+        self.assertEqual(self.listing(self.backups), [today.name, f"{today.name}/appdata.tgz", f"{today.name}/rakazo.dump"])
+        self.assertEqual((today / "rakazo.dump").read_bytes(), b"an earlier dump")
+        self.assertEqual((today / "appdata.tgz").read_bytes(), b"an earlier archive")
+
+    def test_a_stop_inside_the_same_day_swap_leaves_one_whole_backup_under_todays_date_and_nothing_else(self):
+        self.install()
+        today = self.backups / datetime.date.today().isoformat()
+        stop_at_new = ("import pathlib, runpy, sys\n"
+                       "real = pathlib.Path.rename\n"
+                       "def rename(self, target):\n"
+                       "    if self.name == 'new' and {before}:\n"
+                       "        raise KeyboardInterrupt\n"
+                       "    moved = real(self, target)\n"
+                       "    if self.name == 'new':\n"
+                       "        raise KeyboardInterrupt\n"
+                       "    return moved\n"
+                       "pathlib.Path.rename = rename\n"
+                       "sys.argv = sys.argv[1:]\n"
+                       "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        new_archive = self.volume_archive()
+        for before, dump, archive in ((True, b"an earlier dump", b"an earlier archive"), (False, DUMP, new_archive)):
+            with self.subTest(stop_before_the_move_in=before):
+                if self.backups.exists():
+                    shutil.rmtree(str(self.backups))
+                today.mkdir(parents=True)
+                (today / "rakazo.dump").write_bytes(b"an earlier dump")
+                (today / "appdata.tgz").write_bytes(b"an earlier archive")
+                self.fresh_calls()
+                self.answer("tar czf", new_archive)
+                self.healthy_backup()
+                result = subprocess.run([sys.executable, "-c", stop_at_new.format(before=before), str(SCRIPT), "backup"],
+                                        capture_output=True, text=True, env=self.env, cwd=str(self.dir))
+                if today.name != datetime.date.today().isoformat():
+                    self.skipTest("the date changed during the run")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertTrue(result.stderr.startswith("rakazo-host: "), result.stderr)
+                self.assertEqual(self.listing(self.backups),
+                                 [today.name, f"{today.name}/appdata.tgz", f"{today.name}/rakazo.dump"])
+                self.assertEqual((today / "rakazo.dump").read_bytes(), dump)
+                self.assertEqual((today / "appdata.tgz").read_bytes(), archive)
+
+    @unittest.skipIf(os.geteuid() == 0, "permissions do not bite for root")
+    def test_a_pruning_failure_keeps_the_new_backup_removes_nothing_further_and_says_both(self):
+        self.install()
+        self.healthy_backup()
+        stuck, later = self.backups / "2001-01-01", self.backups / "2001-01-02"
+        for folder in (stuck, later):
+            folder.mkdir(parents=True)
+            (folder / "rakazo.dump").write_bytes(b"an old dump")
+        self.lock(stuck, 0o500)
+        result, days = self.backup("--keep", "1", expected=1)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        for words in ("written", "pruning stopped", "ermission denied"):
+            self.assertIn(words, lines[0])
+        names = sorted(p.name for p in self.backups.iterdir())
+        self.assertEqual(names[:2], ["2001-01-01", "2001-01-02"])
+        self.assertEqual(len(names), 3, names)
+        self.assertIn(names[2], days)
+        self.assertEqual(sorted(p.name for p in (self.backups / names[2]).iterdir()), ["appdata.tgz", "rakazo.dump"])
+        self.assertEqual((later / "rakazo.dump").read_bytes(), b"an old dump")
+
+    def test_an_archive_cut_short_fails_its_check(self):
+        self.install()
+        self.answer("tar czf", self.volume_archive()[:-8])
+        self.healthy_backup()
+        self.assertIn("check the app volume archive", self.refused("backup"))
+        self.assertEqual(self.listing(self.backups), [])
+
+    def saved_backup(self):
+        folder = self.dir / "saved" / "2001-06-15"
+        folder.mkdir(parents=True)
+        (folder / "rakazo.dump").write_bytes(DUMP)
+        (folder / "appdata.tgz").write_bytes(b"fixture archive bytes 9a1f")
+        return folder
+
+    def drill_calls(self):
+        scratch = self.install()
+        scratch[2] = "rakazo-drill"
+        sh = ["exec", "-T", "postgres", "sh", "-c"]
+        web = "http://127.0.0.1:15173/"
+        return [
+            ("docker", scratch + ["up", "-d", "--wait", "--pull", "never", "postgres"], ""),
+            ("docker", scratch + sh + ['psql -q -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE ROLE rakazo_app NOLOGIN '
+                                       'NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"'], ""),
+            ("docker", scratch + sh + ['pg_restore --no-owner --exit-on-error --single-transaction -U "$POSTGRES_USER" '
+                                       '-d "$POSTGRES_DB"'], DUMP.decode()),
+            ("docker", ["run", "--rm", "-i", "--network", "none", "-v", "rakazo-drill_appdata:/data", "busybox:1",
+                        "tar", "xzf", "-", "-C", "/"], "fixture archive bytes 9a1f"),
+            ("docker", scratch + ["run", "--rm", "--no-deps", "--pull", "never", "migrate"], ""),
+            ("docker", scratch + ["up", "-d", "--no-deps", "--wait", "--pull", "never", "api", "web"], ""),
+            ("docker", scratch + sh + ['psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT (SELECT count(*) FROM '
+                                       '\\"user\\") || \' users, \' || (SELECT count(*) FROM bots) || \' bots, \' || '
+                                       '(SELECT count(*) FROM messages) || \' messages\'"'], ""),
+            ("curl", ["-fsS", "--retry", "30", "--retry-all-errors", "--retry-delay", "2", "-o", "/dev/null", "-w",
+                      f"drill web {web} HTTP %{{http_code}}\\n", web], ""),
+        ], [
+            ("docker", scratch + ["down", "-v", "--remove-orphans"], ""),
+            ("docker", ["volume", "rm", "-f", "rakazo-drill_appdata"], ""),
+        ]
+
+    def drilled(self):
+        return [(c["prog"], c["argv"], c["stdin"]) for c in self.calls()]
+
+    def test_drill_restores_into_a_scratch_stack_and_removes_it(self):
+        steps, cleanup = self.drill_calls()
+        self.answer("count(*)", b"12 users, 4 bots, 307 messages\n")
+        self.answer("curl", b"drill web http://127.0.0.1:15173/ HTTP 200\n")
+        result = self.host("drill", str(self.saved_backup()))
+        self.assertEqual(self.drilled(), steps + cleanup)
+        self.assertIn("12 users, 4 bots, 307 messages\n", result.stdout)
+        self.assertIn("drill web http://127.0.0.1:15173/ HTTP 200\n", result.stdout)
+
+    def test_drill_puts_the_scratch_ports_in_every_child_and_never_names_the_supervisor_or_worker(self):
+        self.install()
+        self.host("drill", str(self.saved_backup()))
+        calls = self.calls()
+        self.assertEqual(len(calls), 10)
+        for call in calls:
+            self.assertEqual(call["env"], {"RAKAZO_WEB_PORT": "15173", "RAKAZO_API_PORT": "13100"})
+            self.assertFalse({"supervisor", "worker"} & set(call["argv"]), call["argv"])
+            self.assertFalse(call["tty"])
+
+    def test_a_failing_drill_step_still_removes_the_scratch_stack_and_volume(self):
+        steps, cleanup = self.drill_calls()
+        self.answer("migrate", exit=4)
+        line = self.refused("drill", str(self.saved_backup()))
+        self.assertEqual(self.drilled(), steps[:5] + cleanup)
+        self.assertIn("migrations", line)
+        self.assertIn("exit status 4", line)
+
+    def test_a_failing_cleanup_never_hides_the_step_that_failed_first(self):
+        steps, cleanup = self.drill_calls()
+        self.answer("migrate", exit=4)
+        self.answer("down -v", exit=6)
+        result = self.host("drill", str(self.saved_backup()), expected=1)
+        self.assertEqual(self.drilled(), steps[:5] + cleanup)
+        lines = result.stderr.splitlines()
+        self.assertEqual(len(lines), 2, result.stderr)
+        self.assertTrue(lines[0].startswith("rakazo-host: remove the scratch stack"), lines[0])
+        self.assertIn("exit status 6", lines[0])
+        self.assertTrue(lines[1].startswith("rakazo-host: run the migrations"), lines[1])
+        self.assertIn("exit status 4", lines[1])
+
+    def drill_stopped(self, folder, *stops):
+        """Run a drill and send each (signal, word) stop once a call holding the word has started; return the
+        child and its output."""
+        child = subprocess.Popen([sys.executable, str(SCRIPT), "drill", str(folder)], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env,
+                                 cwd=str(self.dir))
+        for sig, word in stops:
+            deadline = time.monotonic() + 30
+            while not any(word in c["argv"] for c in self.calls()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            child.send_signal(sig)
+        out, err = child.communicate(timeout=30)
+        return child, out, err
+
+    def test_a_stop_during_the_cleanup_of_clean_steps_lets_the_cleanup_finish_and_the_drill_succeed(self):
+        steps, cleanup = self.drill_calls()
+        folder = self.saved_backup()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                self.fresh_calls()
+                finished = self.dir / f"down-finished-{sig}"
+                self.answer("count(*)", b"12 users, 4 bots, 307 messages\n")
+                self.answer("curl", b"drill web http://127.0.0.1:15173/ HTTP 200\n")
+                self.answer("down -v", sleep=2, done=str(finished))
+                child, out, err = self.drill_stopped(folder, (sig, "down"))
+                self.assertEqual((child.returncode, err), (0, ""))
+                self.assertTrue(finished.exists(), "the removal of the scratch stack was cut short")
+                self.assertEqual(self.drilled(), steps + cleanup)
+                self.assertIn("12 users, 4 bots, 307 messages\n", out)
+                self.assertIn("drill web http://127.0.0.1:15173/ HTTP 200\n", out)
+
+    def test_a_second_stop_during_the_cleanup_of_a_stopped_drill_changes_nothing(self):
+        steps, cleanup = self.drill_calls()
+        folder = self.saved_backup()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                self.fresh_calls()
+                finished = self.dir / f"down-finished-{sig}"
+                self.answer("migrate", sleep=60)
+                self.answer("down -v", sleep=2, done=str(finished))
+                child, _, err = self.drill_stopped(folder, (sig, "migrate"), (sig, "down"))
+                self.assertNotEqual(child.returncode, 0)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(len(err.splitlines()), 1, err)
+                self.assertTrue(err.startswith("rakazo-host: drill stopped"), err)
+                self.assertTrue(finished.exists(), "the removal of the scratch stack was cut short")
+                self.assertEqual(self.drilled(), steps[:5] + cleanup)
+
+    def test_a_drill_folder_whose_name_holds_a_line_break_is_refused_in_one_line(self):
+        self.install()
+        self.assertIn("rakazo.dump", self.refused("drill", str(self.dir / "no\nsuch\rbackup")))
+
+    def test_a_failing_cleanup_alone_is_one_line_and_still_removes_the_volume(self):
+        steps, cleanup = self.drill_calls()
+        self.answer("down -v", exit=6)
+        line = self.refused("drill", str(self.saved_backup()))
+        self.assertEqual(self.drilled(), steps + cleanup)
+        self.assertIn("scratch stack", line)
+        self.assertIn("exit status 6", line)
+
+    def test_a_drill_stopped_by_a_signal_still_removes_the_scratch_stack_and_volume(self):
+        steps, cleanup = self.drill_calls()
+        folder = self.saved_backup()
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(sig=sig):
+                self.fresh_calls()
+                self.answer("migrate", sleep=60)
+                child = subprocess.Popen([sys.executable, str(SCRIPT), "drill", str(folder)], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env,
+                                         cwd=str(self.dir))
+                deadline = time.monotonic() + 30
+                while not any("migrate" in c["argv"] for c in self.calls()) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                child.send_signal(sig)
+                _, err = child.communicate(timeout=30)
+                self.assertNotEqual(child.returncode, 0)
+                self.assertNotIn("Traceback", err)
+                self.assertEqual(len(err.splitlines()), 1, err)
+                self.assertTrue(err.startswith("rakazo-host: "), err)
+                self.assertEqual(self.drilled(), steps[:5] + cleanup)
+
+    def test_a_drill_stopped_during_a_step_runs_the_whole_cleanup_to_its_end(self):
+        steps, cleanup = self.drill_calls()
+        finished = self.dir / "down-finished"
+        self.answer("migrate", sleep=60)
+        self.answer("down -v", sleep=2, done=str(finished))
+        child, _, err = self.drill_stopped(self.saved_backup(), (signal.SIGTERM, "migrate"))
+        self.assertNotEqual(child.returncode, 0)
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertTrue(finished.exists(), "the removal of the scratch stack was cut short")
+        self.assertEqual(self.drilled(), steps[:5] + cleanup)
+
+    def test_drill_refuses_a_folder_without_both_files_before_any_docker_call(self):
+        self.install()
+        folder = self.saved_backup()
+        for missing in ("rakazo.dump", "appdata.tgz"):
+            with self.subTest(missing=missing):
+                content = (folder / missing).read_bytes()
+                (folder / missing).unlink()
+                self.assertIn(missing, self.refused("drill", str(folder)))
+                (folder / missing).write_bytes(content)
+        self.assertIn("rakazo.dump", self.refused("drill", str(self.dir / "no-such-backup")))
+        self.assertEqual(self.calls(), [])
+
+    RUNNING = ["ps", "--filter", f"name={SUPERVISOR}", "--format", "{{.Names}}"]
+    READ_SOCKET = ["exec", SUPERVISOR, "sh", "-c", "ls -id /var/run/docker.sock"]
+    RESTART = ["restart", SUPERVISOR]
+
+    def host_socket(self):
+        """A stand-in host socket reached through a link, named by DOCKER_HOST; returns its inode."""
+        target = self.dir / "run" / "docker.sock"
+        target.parent.mkdir()
+        target.write_text("")
+        (self.dir / "socket-link").symlink_to(target)
+        self.env["DOCKER_HOST"] = f"unix://{self.dir / 'socket-link'}"
+        return target.stat().st_ino
+
+    def fresh_calls(self):
+        if self.log.exists():
+            self.log.unlink()
+        self.plan = []
+
+    @property
+    def stamp(self):
+        return self.home / ".local/state/operator-os/rakazo-docker-guard.last"
+
+    def quiet_guard(self, calls):
+        result = self.host("guard")
+        self.assertEqual((result.stdout, result.stderr), ("", ""))
+        self.assertEqual([c["argv"] for c in self.calls()], calls)
+        self.assertFalse(self.stamp.exists())
+
+    def supervisor_running(self):
+        self.answer(f"name={SUPERVISOR}", f"{SUPERVISOR}\n".encode())
+
+    def test_guard_is_silent_when_the_supervisor_is_not_running(self):
+        self.host_socket()
+        for running in (b"", f"{SUPERVISOR}-old\nx-{SUPERVISOR}\n".encode()):
+            with self.subTest(running=running):
+                self.fresh_calls()
+                self.answer(f"name={SUPERVISOR}", running)
+                self.quiet_guard([self.RUNNING])
+
+    def test_a_docker_daemon_that_does_not_answer_the_guard_is_one_line_and_a_failure(self):
+        self.host_socket()
+        self.answer(f"name={SUPERVISOR}", exit=1, err="Cannot connect to the made-up Docker daemon\n")
+        result = self.host("guard", expected=1)
+        self.assertEqual(result.stderr.splitlines()[0], "Cannot connect to the made-up Docker daemon")
+        self.assertEqual(len(result.stderr.splitlines()), 2, result.stderr)
+        self.assertTrue(result.stderr.splitlines()[1].startswith("rakazo-host: "), result.stderr)
+        self.assertEqual([c["argv"] for c in self.calls()], [self.RUNNING])
+        self.assertFalse(self.stamp.exists())
+
+    def test_guard_is_silent_when_the_supervisors_socket_id_is_not_a_number(self):
+        self.host_socket()
+        for out in (b"? /var/run/docker.sock\n", b"12a /var/run/docker.sock\n", "１２ x\n".encode()):
+            with self.subTest(out=out):
+                self.fresh_calls()
+                self.supervisor_running()
+                self.answer("ls -id", out)
+                self.quiet_guard([self.RUNNING, self.READ_SOCKET])
+
+    def test_guard_is_silent_when_the_host_socket_cannot_be_read(self):
+        self.env["DOCKER_HOST"] = f"unix://{self.dir / 'no-such.sock'}"
+        self.supervisor_running()
+        self.quiet_guard([self.RUNNING])
+
+    def test_guard_is_silent_when_the_supervisors_socket_cannot_be_read(self):
+        self.host_socket()
+        for out, exit in ((b"", 1), (b"", 0), (b"ls: /var/run/docker.sock: No such file\n", 1)):
+            with self.subTest(out=out, exit=exit):
+                self.fresh_calls()
+                self.supervisor_running()
+                self.answer("ls -id", out, exit)
+                self.quiet_guard([self.RUNNING, self.READ_SOCKET])
+
+    def test_guard_is_silent_when_the_two_sockets_match(self):
+        inode = self.host_socket()
+        self.supervisor_running()
+        self.answer("ls -id", f"{inode} /var/run/docker.sock\n".encode())
+        self.quiet_guard([self.RUNNING, self.READ_SOCKET])
+
+    def test_guard_restarts_the_supervisor_when_the_sockets_differ(self):
+        inode = self.host_socket()
+        self.supervisor_running()
+        self.answer("ls -id", f"{inode + 7} /var/run/docker.sock\n".encode())
+        result = self.host("guard")
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        for words in (str(inode), str(inode + 7), SUPERVISOR):
+            self.assertIn(words, result.stdout)
+        self.assertEqual([c["argv"] for c in self.calls()], [self.RUNNING, self.READ_SOCKET, self.RESTART])
+        self.assertLess(abs(time.time() - self.stamp.stat().st_mtime), 120)
+
+    def test_guard_restarts_at_most_once_an_hour(self):
+        inode = self.host_socket()
+        self.supervisor_running()
+        self.answer("ls -id", f"{inode + 7} /var/run/docker.sock\n".encode())
+        self.stamp.parent.mkdir(parents=True)
+        self.stamp.write_text("")
+        recent = time.time() - 50 * 60
+        os.utime(self.stamp, (recent, recent))
+        result = self.host("guard")
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        self.assertIn("within the hour", result.stdout)
+        self.assertIn("tried", result.stdout)
+        self.assertNotIn("was restarted", result.stdout)
+        self.assertEqual([c["argv"] for c in self.calls()], [self.RUNNING, self.READ_SOCKET])
+        self.assertEqual(self.stamp.stat().st_mtime, recent)
+
+    def test_guard_restarts_again_once_the_hour_has_passed(self):
+        inode = self.host_socket()
+        self.supervisor_running()
+        self.answer("ls -id", f"{inode + 7} /var/run/docker.sock\n".encode())
+        self.stamp.parent.mkdir(parents=True)
+        self.stamp.write_text("")
+        old = time.time() - 70 * 60
+        os.utime(self.stamp, (old, old))
+        self.host("guard")
+        self.assertEqual([c["argv"] for c in self.calls()], [self.RUNNING, self.READ_SOCKET, self.RESTART])
+        self.assertLess(abs(time.time() - self.stamp.stat().st_mtime), 120)
+
+    def test_a_guard_that_cannot_restart_says_so_in_one_line(self):
+        inode = self.host_socket()
+        self.supervisor_running()
+        self.answer("ls -id", f"{inode + 7} /var/run/docker.sock\n".encode())
+        self.answer("restart", exit=3)
+        self.assertIn("exit status 3", self.refused("guard"))
+
+    def test_a_guard_docker_call_that_hangs_is_cut_off_in_one_line(self):
+        # The 60-second limit is a module constant. To keep the test short, a child interpreter loads the script
+        # as a module, lowers the constant and runs main: the limit stays out of the command line and environment.
+        self.assertIn("\nGUARD_TIMEOUT = 60\n", SCRIPT.read_text())
+        code = ("import sys; g = {'__name__': 'rakazo_host'}; exec(compile(open(sys.argv[1]).read(), sys.argv[1], "
+                "'exec'), g); g['GUARD_TIMEOUT'] = 1; g['main'](['guard'])")
+        inode = self.host_socket()
+        for slow in (f"name={SUPERVISOR}", "ls -id", "restart"):
+            with self.subTest(slow=slow):
+                self.fresh_calls()
+                if self.stamp.exists():
+                    self.stamp.unlink()
+                for match, out in ((f"name={SUPERVISOR}", f"{SUPERVISOR}\n".encode()),
+                                   ("ls -id", f"{inode + 7} x\n".encode()), ("restart", b"")):
+                    self.answer(match, out, sleep=30 if match == slow else 0)
+                start = time.monotonic()
+                result = subprocess.run([sys.executable, "-c", code, str(SCRIPT)], capture_output=True, text=True,
+                                        env=self.env, cwd=str(self.dir), timeout=60)
+                self.assertLess(time.monotonic() - start, 20)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertTrue(result.stderr.startswith("rakazo-host: "), result.stderr)
+                self.assertIn("no answer within", result.stderr)
+
+    def test_a_guard_without_docker_says_so_in_one_line(self):
+        self.host_socket()
+        self.env["PATH"] = str(self.dir / "empty")
+        self.assertIn("docker", self.refused("guard"))
+
+    def lock(self, path, mode):
+        path.chmod(mode)
+        self.addCleanup(path.chmod, 0o700)
+
+    @unittest.skipIf(os.geteuid() == 0, "permissions do not bite for root")
+    def test_a_settings_file_or_stack_folder_that_cannot_be_read_is_one_line(self):
+        self.install()
+        settings = self.stack / SETTINGS_NAME
+        self.lock(settings, 0o000)
+        self.assertIn("ermission denied", self.refused("set", "LOG_LEVEL=info"))
+        settings.chmod(0o600)
+        self.lock(self.stack, 0o000)
+        self.assertIn(str(self.stack), self.refused("up"))
+        self.assertEqual(self.calls(), [])
+
+    @unittest.skipIf(os.geteuid() == 0, "permissions do not bite for root")
+    def test_a_backups_folder_that_cannot_be_written_is_one_line(self):
+        self.install()
+        self.healthy_backup()
+        self.backups.mkdir(parents=True)
+        self.lock(self.backups, 0o500)
+        self.assertIn(str(self.backups), self.refused("backup"))
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(list(self.backups.iterdir()), [])
+
+    FIND_COMPUTER = ["ps", "--filter", "name=rakazo-bot-team", "--format", "{{.Names}}"]
+
+    def test_computer_leaves_a_sleeping_computer_alone_and_says_how_to_wake_it(self):
+        self.answer("ps --filter", b"")
+        result = self.host("computer")
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        for words in ("asleep", "nothing", "Rakazo app"):
+            self.assertIn(words, result.stdout)
+        self.assertEqual([c["argv"] for c in self.calls()], [self.FIND_COMPUTER])
+        self.assertEqual(list(self.box_home.iterdir()), [])
+
+    def test_computer_refuses_more_than_one_computer(self):
+        self.answer("ps --filter", b"rakazo-bot-team-a1\nrakazo-bot-team-b2\n")
+        self.assertIn("rakazo-bot-team", self.refused("computer"))
+        self.assertEqual([c["argv"] for c in self.calls()], [self.FIND_COMPUTER])
+        self.assertEqual(list(self.box_home.iterdir()), [])
+
+    HELPER_KEY = "credential.https://github.com.helper"
+
+    def awake(self, name=b"rakazo-bot-team-7c\n"):
+        self.answer("ps --filter", name)
+
+    def box_files(self):
+        """Every path in the computer's home with what it holds or points at, its mode and its change time."""
+        found = {}
+        for path in sorted(self.box_home.rglob("*")):
+            info = os.lstat(path)
+            body = os.readlink(path) if path.is_symlink() else path.read_bytes() if path.is_file() else None
+            found[str(path.relative_to(self.box_home))] = (body, info.st_mode, info.st_mtime_ns)
+        return found
+
+    def helper_values(self):
+        got = subprocess.run(["git", "config", "--file", str(self.box_home / ".gitconfig"), "--get-all", self.HELPER_KEY],
+                             capture_output=True, text=True)
+        return got.stdout.split("\n")[:-1]
+
+    def test_computer_sets_each_item_on_a_first_run_with_one_line_each(self):
+        self.awake()
+        result = self.host("computer")
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 6, result.stdout)
+        for line, words in zip(lines, ("srv", "git", ".profile", "operator-os-gh-credential", "credential",
+                                       "operator-os-venv")):
+            self.assertIn(words, line)
+            self.assertTrue(line.endswith(": set"), line)
+        home, local_bin = self.box_home, self.box_home / ".local/bin"
+        self.assertEqual(os.readlink(home / "srv"), f"{self.root}/srv")
+        self.assertEqual(os.readlink(local_bin / "git"), f"{self.root}/srv/operator-os/scripts/agent-git")
+        self.assertEqual((home / ".profile").stat().st_mode & 0o777, 0o644)
+        helper = local_bin / "operator-os-gh-credential"
+        self.assertEqual(helper.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.helper_values(), ["", str(helper)])
+        self.assertTrue((home / ".local/share/operator-os-venv/bin/python").is_file())
+
+    def test_a_second_computer_run_says_already_right_six_times_and_changes_no_file(self):
+        self.awake()
+        self.host("computer")
+        before = self.box_files()
+        time.sleep(0.05)
+        result = self.host("computer")
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 6, result.stdout)
+        for line in lines:
+            self.assertTrue(line.endswith(": already right"), line)
+        self.assertEqual(self.box_files(), before)
+
+    BEGIN = ("# >>> Operator OS bots (scripts/rakazo-host computer): the add-on's Python, then ~/.local/bin, "
+             "where git is agent-git.")
+    END = "# <<< Operator OS bots (scripts/rakazo-host computer)"
+
+    PATH_LINE = ('case "$PATH:" in "$HOME/.local/share/operator-os-venv/bin:$HOME/.local/bin:"*) ;; *) '
+                 'PATH="$HOME/.local/share/operator-os-venv/bin:$HOME/.local/bin:$PATH"; export PATH;; esac')
+
+    def block(self):
+        """The block exactly as the computer step writes it."""
+        return "\n".join([self.BEGIN, self.PATH_LINE, self.END]) + "\n"
+
+    def test_computer_keeps_foreign_profile_lines_and_ends_with_exactly_one_block(self):
+        foreign = ["# made by the image", "umask 022", "", "export EDITOR=vi"]
+        profile = self.box_home / ".profile"
+        profile.write_text("\n".join(foreign[:2]) + "\n" + self.block() + "\n".join(foreign[2:]))
+        self.awake()
+        self.host("computer")
+        lines = profile.read_text().splitlines()
+        self.assertEqual(lines[:4], foreign)
+        self.assertEqual(len(lines), 7, lines)
+        self.assertEqual((lines[4], lines[6]), (self.BEGIN, self.END))
+        self.assertIn("operator-os-venv", lines[5])
+        self.assertEqual(profile.stat().st_mode & 0o777, 0o644)
+        home = str(self.box_home)
+        read_twice = subprocess.run(["sh", "-c", '. "$HOME/.profile"; . "$HOME/.profile"; printf %s "$PATH"'],
+                                    env={"HOME": home, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+        self.assertEqual(read_twice.stdout, f"{home}/.local/share/operator-os-venv/bin:{home}/.local/bin:/usr/bin:/bin")
+
+    def test_computer_keeps_the_users_own_lines_that_mention_operator_os_on_every_run(self):
+        mine = ["# Operator OS bots get this proxy, set by me:", "alias act='. ~/.local/share/operator-os-venv/bin/activate'"]
+        profile = self.box_home / ".profile"
+        profile.write_text("\n".join(mine) + "\n")
+        self.awake()
+        for run in (1, 2):
+            with self.subTest(run=run):
+                self.host("computer")
+                lines = profile.read_text().splitlines()
+                self.assertEqual(lines[:2], mine)
+                self.assertEqual((len(lines), lines[2], lines[-1]), (5, self.BEGIN, self.END))
+
+    def test_computer_keeps_every_byte_of_a_profile_that_is_not_utf8_or_holds_a_carriage_return(self):
+        mine = b"# caf\xe9\nexport RECORD='north\rsouth'\r\nexport LAST=1"
+        profile = self.box_home / ".profile"
+        profile.write_bytes(mine)
+        self.awake()
+        self.host("computer")
+        self.assertEqual(profile.read_bytes(), mine + b"\n" + self.block().encode())
+        lines = self.host("computer").stdout.splitlines()
+        self.assertEqual(lines[2], f"{profile}: already right")
+
+    def test_a_line_the_user_put_between_or_after_the_markers_survives_every_run(self):
+        profile = self.box_home / ".profile"
+        lone_begin = (self.BEGIN + "\nexport PAGER=less\n").encode()
+        profile.write_bytes(lone_begin)
+        self.awake()
+        for run in (1, 2):
+            with self.subTest(run=run):
+                result = self.host("computer")
+                self.assertEqual(profile.read_bytes(), lone_begin + self.block().encode())
+                self.assertTrue(result.stdout.splitlines()[2].endswith(": set" if run == 1 else ": already right"))
+        inside = (self.BEGIN + "\n" + self.PATH_LINE + "\nexport PAGER=less\n" + self.END + "\n").encode()
+        profile.write_bytes(inside)
+        for run in (1, 2):
+            with self.subTest(inside=run):
+                self.host("computer")
+                self.assertEqual(profile.read_bytes(), inside + self.block().encode())
+
+    def test_the_profile_step_never_consumes_or_overwrites_another_file_beside_it(self):
+        draft = self.box_home / ".profile.tmp"
+        draft.write_text("saved draft\n")
+        self.awake()
+        self.host("computer")
+        self.assertEqual(draft.read_text(), "saved draft\n")
+        self.assertEqual(sorted(p.name for p in self.box_home.iterdir() if p.name.startswith(".profile")),
+                         [".profile", ".profile.tmp"])
+
+    def test_a_link_that_leads_nowhere_in_the_computer_is_refused_by_name(self):
+        self.awake()
+        (self.root / "srv/operator-os/scripts/agent-git").unlink()  # a clone without the wrapper
+        self.assertIn(f"link {self.box_home}/.local/bin/git -> agent-git", self.refused("computer"))
+        shutil.rmtree(str(self.root / "srv"))  # no mount at all
+        self.assertIn(f"link {self.box_home}/srv -> /srv", self.refused("computer"))
+
+    def test_a_wrapper_that_cannot_be_run_is_refused_by_name_at_the_git_link(self):
+        self.awake()
+        self.host("computer")
+        wrapper = self.root / "srv/operator-os/scripts/agent-git"
+        wrapper.chmod(0o600)  # as a file tool that writes mode 600 leaves it
+        def files():  # the set step makes the link again, so its time and its folder's time may move
+            return {path: seen[:2] if path in (".local/bin", ".local/bin/git") else seen
+                    for path, seen in self.box_files().items()}
+        before = files()
+        self.assertIn(f"link {self.box_home}/.local/bin/git -> agent-git", self.refused("computer"))
+        self.assertEqual(files(), before)
+        self.assertEqual(os.readlink(self.box_home / ".local/bin/git"), str(wrapper))
+        self.assertEqual(wrapper.stat().st_mode & 0o777, 0o600)
+
+    def test_a_failing_child_whose_output_was_captured_still_shows_its_own_words(self):
+        self.answer("ps --filter", exit=17, err="made-up docker complaint\nsecond line of it\n")
+        result = self.host("computer", expected=1)
+        self.assertEqual(result.stderr.splitlines(), ["made-up docker complaint", "second line of it",
+                                                      "rakazo-host: find the bots' computer failed with exit status 17"])
+
+    def test_computer_refuses_a_link_place_that_holds_something_else_and_touches_nothing(self):
+        (self.box_home / "srv").mkdir()
+        (self.box_home / "srv/mine.txt").write_text("my own file\n")
+        self.awake()
+        self.assertIn(f"link {self.box_home}/srv", self.refused("computer"))
+        self.assertEqual(self.listing(self.box_home), ["srv", "srv/mine.txt"])
+        shutil.rmtree(str(self.box_home / "srv"))
+        (self.box_home / ".local/bin").mkdir(parents=True)
+        (self.box_home / ".local/bin/git").write_text("my own git\n")
+        self.assertIn(".local/bin/git", self.refused("computer"))
+        self.assertEqual((self.box_home / ".local/bin/git").read_text(), "my own git\n")
+        self.assertEqual(self.listing(self.box_home), [".local", ".local/bin", ".local/bin/git", "srv"])
+
+    def test_computer_acts_only_on_a_container_whose_name_starts_with_the_computer_name(self):
+        self.answer("ps --filter", b"other-rakazo-bot-team-x\n")
+        self.assertIn("asleep", self.host("computer").stdout)
+        self.fresh_calls()
+        self.awake(b"other-rakazo-bot-team-x\nrakazo-bot-team-7c\n")
+        self.host("computer")
+        self.assertEqual({c["argv"][3] for c in self.calls()[1:]}, {"rakazo-bot-team-7c"})
+
+    def test_a_computer_step_that_does_not_take_is_refused_by_name(self):
+        self.awake()
+        self.answer("ln -sfn", b"")  # the stand-in skips the link's set step and reports success
+        line = self.refused("computer")
+        self.assertIn(f"link {self.box_home}/srv", line)
+        self.assertFalse((self.box_home / ".profile").exists())
+
+    def test_a_computer_step_that_fails_is_refused_by_name_with_the_tail_of_its_error(self):
+        (self.box_home / ".local").write_text("a file where a folder belongs\n")
+        self.awake()
+        line = self.refused("computer")
+        self.assertIn(".local/bin/git", line)
+        self.assertIn("mkdir", line)
+
+    def test_computer_refuses_a_computer_whose_user_has_no_home(self):
+        self.awake()
+        self.answer('printf %s "$HOME"', b"")
+        self.assertIn("home", self.refused("computer"))
+
+    def test_computer_acts_only_through_docker_ps_and_exec_as_the_computers_user(self):
+        self.awake()
+        self.host("computer")
+        calls = self.calls()
+        self.assertEqual(calls[0]["argv"], self.FIND_COMPUTER)
+        self.assertGreater(len(calls), 7)
+        for call in calls[1:]:
+            self.assertEqual((call["prog"], call["argv"][:4]), ("docker", ["exec", "-u", "rakazo", "rakazo-bot-team-7c"]))
+
+    def test_the_mount_place_and_the_computer_name_follow_their_overrides(self):
+        self.env.update(RAKAZO_REPO_MOUNT="/opt/business/clone", RAKAZO_COMPUTER_NAME="team-box")
+        self.clone("opt/business/clone")
+        self.awake(b"team-box-3\n")
+        self.host("computer")
+        calls = self.calls()
+        self.assertEqual(calls[0]["argv"], ["ps", "--filter", "name=team-box", "--format", "{{.Names}}"])
+        self.assertEqual({tuple(c["argv"][:4]) for c in calls[1:]}, {("exec", "-u", "rakazo", "team-box-3")})
+        self.assertEqual(os.readlink(self.box_home / "opt"), f"{self.root}/opt")
+        self.assertFalse((self.box_home / "srv").exists() or (self.box_home / "srv").is_symlink())
+        self.assertEqual(os.readlink(self.box_home / ".local/bin/git"), f"{self.root}/opt/business/clone/scripts/agent-git")
+
+    def test_computer_refuses_a_mount_place_that_is_not_an_absolute_folder(self):
+        for mount in ("srv/operator-os", "/"):
+            with self.subTest(mount=mount):
+                self.env["RAKAZO_REPO_MOUNT"] = mount
+                self.assertIn("RAKAZO_REPO_MOUNT", self.refused("computer"))
+        self.assertEqual(self.calls(), [])
+
+    TOKEN = "made-up-token-for-the-fixture-2b9d"
+
+    def ask_helper(self, *args, token=None):
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.box_home)}
+        if token is not None:
+            env["GH_TOKEN"] = token
+        return subprocess.run([str(self.box_home / ".local/bin/operator-os-gh-credential"), *args],
+                              input="protocol=https\nhost=github.com\n\n", env=env, cwd=str(self.box_home),
+                              capture_output=True, text=True)
+
+    def test_the_credential_helper_answers_a_get_from_the_token_and_stores_nothing(self):
+        self.awake()
+        self.host("computer")
+        before = self.box_files()
+        got = self.ask_helper("get", token=self.TOKEN)
+        self.assertEqual((got.returncode, got.stdout), (0, f"username=x-access-token\npassword={self.TOKEN}\n"))
+        for args, token in ((["get"], None), (["get"], ""), (["store"], self.TOKEN), (["erase"], self.TOKEN),
+                            ([], self.TOKEN), (["get", "store"], self.TOKEN), (["get", ""], self.TOKEN)):
+            with self.subTest(args=args, token=token):
+                got = self.ask_helper(*args, token=token)
+                self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""))
+        self.assertEqual(self.box_files(), before)
+
+    def test_the_usage_names_every_command_and_the_three_cron_lines(self):
+        usage = self.host(expected=1).stderr
+        for words in ("rakazo-host backup [--keep N]", "rakazo-host drill <backup-folder>", "rakazo-host guard",
+                      "crontab"):
+            self.assertIn(words, usage)
+        cron = [line.strip() for line in usage.splitlines() if "scripts/rakazo-host" in line and "echo" in line]
+        self.assertEqual(len(cron), 3, usage)
+        self.assertTrue(cron[0].startswith('echo "') and " * * * cd " in cron[0] and "rakazo-host backup" in cron[0])
+        self.assertTrue(cron[1].startswith('echo "*/5 * * * * ') and "rakazo-host guard" in cron[1], cron[1])
+        self.assertTrue(cron[2].startswith('echo "@reboot ') and "rakazo-host up" in cron[2], cron[2])
+
+    def test_the_cron_lines_work_for_a_checkout_path_that_holds_a_space(self):
+        lines = [line.strip() for line in self.host(expected=1).stderr.splitlines()]
+        start = next(i for i, line in enumerate(lines) if line.startswith("R="))
+        end = next(i for i, line in enumerate(lines) if line.endswith("| crontab -"))
+        checkout = self.dir / "my checkout"
+        (checkout / "scripts").mkdir(parents=True)
+        block = "\n".join(lines[start:end + 1]).replace("/path/to/your/operator-os", str(checkout))
+        tools, table, ran = self.dir / "cron-tools", self.dir / "crontab.txt", self.dir / "ran.txt"
+        tools.mkdir()
+        for name, body in (("crontab", f'[ "$1" = - ] && cat > \'{table}\'; [ "$1" != -l ]\n'),
+                           ("python3", f"printf '%s|%s\\n' \"$PWD\" \"$*\" >> '{ran}'\n"), ("sleep", "exit 0\n")):
+            (tools / name).write_text("#!/bin/sh\n" + body)
+            (tools / name).chmod(0o755)
+        env = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(self.home)}
+        subprocess.run(["sh", "-c", block], env=env, check=True)
+        entries = table.read_text().splitlines()
+        self.assertEqual(len(entries), 3, entries)
+        for entry in entries:
+            command = entry.split(" ", 1)[1] if entry.startswith("@") else entry.split(" ", 5)[5]
+            subprocess.run(["sh", "-c", command], env=env, cwd=str(self.dir), check=True)
+        self.assertEqual(ran.read_text().splitlines(), [f"{checkout}|scripts/rakazo-host {word}"
+                                                        for word in ("backup", "guard", "up")])
+
+    def test_the_usage_fails_even_when_the_interpreter_strips_docstrings(self):
+        for args in ([], ["misspelled"], ["set"]):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, "-OO", str(SCRIPT), *args], capture_output=True, text=True,
+                                        env=self.env, cwd=str(self.dir))
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+
+    def test_the_usage_names_the_computer_step_and_its_two_overrides(self):
+        usage = self.host(expected=1).stderr
+        for words in ("rakazo-host computer", "RAKAZO_REPO_MOUNT", "/srv/operator-os", "RAKAZO_COMPUTER_NAME",
+                      "rakazo-bot-team"):
+            self.assertIn(words, usage)
+
+    def test_no_arguments_prints_the_usage_and_fails(self):
+        result = self.host(expected=1)
+        for word in ("rakazo-host set KEY=VALUE", "rakazo-host up", "rakazo-host owner",
+                     "RAKAZO_DIR", "RAKAZO_BACKUPS"):
+            self.assertIn(word, result.stderr)
+
+    def test_an_unknown_command_prints_the_usage_and_fails(self):
+        self.install()
+        for args in (["launch"], ["up", "now"], ["owner", "someone"]):
+            self.assertIn("rakazo-host up", self.host(*args, expected=1).stderr)
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

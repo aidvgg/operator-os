@@ -2,9 +2,11 @@
 """horizon - the informational deadline clock for this operator OS.
 
 Usage:
-  scripts/horizon             full scan: CHRONIC + OVERDUE + NEXT 14 DAYS (ascending)
+  scripts/horizon             full scan: CHRONIC + OVERDUE + NEXT 14 DAYS, commitments before
+                              decision reviews, then EXPIRED PAGES apart from both
   scripts/horizon --brief     top 3 dated items + one count line (SessionStart)
   scripts/horizon --chronic   one line iff something is overdue CHRONIC_DAYS+ (repo-doctor)
+  scripts/horizon --pages     every expired page, knowledge/ and outputs/ alike
   scripts/horizon --root DIR  scan DIR instead of the git toplevel (tests)
 
 Sources (structured only - free-text date mining is an alarm swamp):
@@ -12,7 +14,8 @@ Sources (structured only - free-text date mining is an alarm swamp):
       counts unless the strikethrough actually wraps THAT token, so the repo's own rollover
       shape (strike the dead date, write the live one after it on the same line) stays
       visible instead of vanishing with the line.
-  (b) `**Stale after:** YYYY-MM-DD` lines (doctor regex; a past date is OVERDUE)
+  (b) `**Stale after:** YYYY-MM-DD` lines (doctor regex). A past date is an EXPIRED PAGE, never
+      an overdue commitment: it counts nowhere else, so it cannot bury one.
   (c) ai/DECISIONS.md 'Review on' column (markdown table; tolerated if missing). A date
       creates a calendar review; an explicit `Gate: <condition>` creates a visible event
       gate. Any other value, INCLUDING an empty one, is reported in a REVIEW-DATE PARSE
@@ -129,12 +132,12 @@ def find_root() -> Path:
 def scan_files(root: Path):
     """(a) Due tokens and (b) Stale-after lines in knowledge/ + outputs/.
 
-    Returns (items, problems). A date of the right SHAPE that is not a real calendar date
+    Returns (commitments, pages, problems). A date of the right SHAPE that is not a real calendar date
     (2026-02-30) used to be swallowed by a bare `continue`, so the one commitment whose date
     can never arrive was the one the clock said nothing about. Same for a file this process
     cannot read. Both are now returned as problems and printed.
     """
-    items, problems = [], []
+    items, pages, problems = [], [], []
     for base in ("knowledge", "outputs"):
         d = root / base
         if not d.is_dir():
@@ -148,7 +151,7 @@ def scan_files(root: Path):
                 problems.append(f"{p.relative_to(root)} is unreadable ({e.__class__.__name__}), so any Due "
                                 f"line in it is invisible to the clock")
                 continue
-            rel = str(p.relative_to(root))
+            rel = p.relative_to(root).as_posix()
             # A Due token inside a fenced block is a paste template or a spec example, never a
             # promise. This has bitten: phantom commitments copied out of template blocks sat
             # live in this aggregate, one of them a restore drill already completed, and they
@@ -184,8 +187,8 @@ def scan_files(root: Path):
                         problems.append(f"{rel}:{n} Stale after date {sm.group(1)!r} is not a "
                                         f"real calendar date, so this page never expires")
                         continue
-                    items.append((d0, rel, "stale after this date - re-verify or supersede"))
-    return items, problems
+                    pages.append((d0, rel, "stale after this date - re-verify or supersede"))
+    return items, pages, problems
 
 
 def scan_decisions(root: Path):
@@ -235,13 +238,16 @@ def scan_decisions(root: Path):
         if review_idx < len(cells):
             cell = cells[review_idx]
             desc = cells[1] if len(cells) > 1 and cells[1] else "decision review"
-            m = re.search(r"\d{4}-\d{2}-\d{2}", cell)
+            live = cell
+            for start, end in reversed(struck_spans(cell)):
+                live = live[:start] + " " + live[end:]
+            gate = re.fullmatch(r"(?i:gate:\s*(.+))", live.strip())
+            if gate:
+                gates.append((desc, gate.group(1)))
+                continue
+            m = re.search(r"\d{4}-\d{2}-\d{2}", live)
             if not m:
-                gate = re.fullmatch(r"(?i:gate:\s*(.+))", cell)
-                if gate:
-                    gates.append((desc, gate.group(1)))
-                else:
-                    unparsed.append((desc, cell))
+                unparsed.append((desc, cell))
                 continue
             try:
                 d0 = date.fromisoformat(m.group(0))
@@ -325,10 +331,15 @@ def fmt(item, today=None) -> str:
     return f"  {d0.isoformat()}{age}  {src}  {txt}"
 
 
-def run_full(items, today, bkline, gates, unparsed, problems):
+def order(item):
+    """Commitments first, decision reviews second, each oldest first."""
+    return (item[1] == "ai/DECISIONS.md", item[0])
+
+
+def run_full(items, today, bkline, gates, unparsed, problems, pages):
     horizon = today + timedelta(days=HORIZON_DAYS)
-    overdue = sorted(i for i in items if i[0] < today)
-    upcoming = sorted(i for i in items if today <= i[0] <= horizon)
+    overdue = sorted((i for i in items if i[0] < today), key=order)
+    upcoming = sorted((i for i in items if today <= i[0] <= horizon), key=order)
     chronic = [i for i in overdue if (today - i[0]).days >= CHRONIC_DAYS]
     print(f"horizon - {today.isoformat()} (next {HORIZON_DAYS} days)")
     if chronic:
@@ -364,28 +375,51 @@ def run_full(items, today, bkline, gates, unparsed, problems):
         print("   A date that cannot be parsed is a commitment with no clock. Fix the value.")
         for pr in problems:
             print(f"  {pr}")
+    if pages:
+        named = [i for i in pages if i[1].startswith("knowledge/")]
+        print(f"\nEXPIRED PAGES ({len(pages)}) - not commitments. Re-verify or supersede a page "
+              f"before relying on it.")
+        for i in named:
+            print(fmt(i, today))
+        if len(pages) > len(named):
+            print(f"  {len(pages) - len(named)} more under outputs/, dated snapshots: "
+                  f"scripts/horizon --pages lists them")
     if bkline:
         print("\n" + bkline)
 
 
-def run_brief(items, today, bkline, gates, unparsed, problems):
+def run_pages(pages, today):
+    print(f"horizon - {today.isoformat()} expired pages ({len(pages)})")
+    for i in pages:
+        print(fmt(i, today))
+    if not pages:
+        print("  none")
+
+
+def run_brief(items, today, bkline, gates, unparsed, problems, pages):
     horizon = today + timedelta(days=HORIZON_DAYS)
-    overdue = sorted(i for i in items if i[0] < today)
-    upcoming = sorted(i for i in items if today <= i[0] <= horizon)
+    overdue = sorted((i for i in items if i[0] < today), key=order)
+    upcoming = sorted((i for i in items if today <= i[0] <= horizon), key=order)
+    reviews = sum(1 for i in overdue if i[1] == "ai/DECISIONS.md")
     for d0, src, txt in (overdue + upcoming)[:3]:
         mark = f"OVERDUE +{(today - d0).days}d" if d0 < today else d0.isoformat()
         if len(txt) > 60:
             txt = txt[:57] + "..."
         print(f"horizon  {mark}  {src}  {txt}")
-    count = f"horizon: {len(overdue)} overdue, {len(upcoming)} in next {HORIZON_DAYS}d"
-    if overdue:
+    count = f"horizon: {len(overdue) - reviews} overdue"
+    if len(overdue) > reviews:
         count += f" (worst +{(today - overdue[0][0]).days}d)"
+    count += f", {len(upcoming)} in next {HORIZON_DAYS}d"
+    if reviews:
+        count += f", {reviews} decision review(s) overdue"
     if gates:
         count += f", {len(gates)} DECISIONS event gate(s)"
     if unparsed:
         count += f", {len(unparsed)} DECISIONS row(s) with a non-date Review on"
     if problems:
         count += f", {len(problems)} unparseable date(s) or unreadable file(s)"
+    if pages:
+        count += f", {len(pages)} expired page(s), not commitments (--pages)"
     if bkline:
         count += "; " + (bkline.split(" - ")[-1].strip() if " - " in bkline
                          else "backup unverified")
@@ -399,7 +433,7 @@ def run_chronic(items, today):
     date nobody moves reaches the pre-commit surface. Keep the `clock-chronic:` prefix
     stable - it is the check id.
     """
-    overdue = sorted(i for i in items if i[0] < today)
+    overdue = sorted((i for i in items if i[0] < today), key=order)
     chronic = [i for i in overdue if (today - i[0]).days >= CHRONIC_DAYS]
     if not chronic:
         return
@@ -412,16 +446,19 @@ def main() -> int:
     root = find_root()
     today = date.today()
     dec_items, gates, unparsed, dec_problems = scan_decisions(root)
-    file_items, file_problems = scan_files(root)
+    file_items, page_items, file_problems = scan_files(root)
+    pages = sorted(i for i in page_items if i[0] < today)
     items = file_items + dec_items
     problems = file_problems + dec_problems
     bkline = backup_line(root, today)
     if "--chronic" in sys.argv:
         run_chronic(items, today)
+    elif "--pages" in sys.argv:
+        run_pages(pages, today)
     elif "--brief" in sys.argv:
-        run_brief(items, today, bkline, gates, unparsed, problems)
+        run_brief(items, today, bkline, gates, unparsed, problems, pages)
     else:
-        run_full(items, today, bkline, gates, unparsed, problems)
+        run_full(items, today, bkline, gates, unparsed, problems, pages)
     return 0
 
 

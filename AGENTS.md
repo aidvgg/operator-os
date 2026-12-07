@@ -58,7 +58,7 @@ Capability fallbacks for `/eod` only:
 
 #### `/weekly`
 
-Aliases: `/weekly`, `weekly review`, `weekly retro`.
+Aliases: `/weekly`, `weekly review`, `weekly retro`, `detailed weekly review`, `weekly business brief`.
 
 
 Capability fallbacks for `/weekly` only:
@@ -91,7 +91,7 @@ Every skill this repository ships, with its trigger and its canonical file:
 - `landing-page` (vendored): Design or rewrite a high-converting single-offer landing page: structure, layout patterns, conversion strategy, copy, SEO, common pitfalls. Canonical file: `skills/landing-page/SKILL.md`.
 - `make-interfaces-feel-better` (vendored): Design-engineering details that make an interface feel polished: animation, hover states, shadows, borders, typography, optical alignment, micro-interactions. Canonical file: `skills/make-interfaces-feel-better/SKILL.md`.
 - `ogilvy` (vendored): David Ogilvy's advertising principles for copy that sells: positioning, headlines, promises, brand voice, long-form copy, visual logic. Canonical file: `skills/ogilvy/SKILL.md`.
-- `onboard` (first-party): Set up Operator OS for a new operator: first-run steps, plain-language interview, rebrand, demo wipe, verification, first snapshot. Trigger on set up Operator OS for me, make this mine, onboard me, first run after cloning. Canonical file: `skills/onboard/SKILL.md`.
+- `onboard` (first-party): Set up Operator OS for me, make this mine, onboard me, or first run after cloning. Interview, rebrand, clear demo data and verify. On an existing setup, update my operating preferences or set up my outreach tracker. Canonical file: `skills/onboard/SKILL.md`.
 - `operational-enterprise-ai` (vendored): Enterprise AI, automation, security, and operations product pages: system boundaries, approvals, auditability, exceptions, rollback, security proof. Canonical file: `skills/operational-enterprise-ai/SKILL.md`.
 - `page-cro` (vendored): Conversion-rate optimization for any marketing page. Trigger on CRO, this page is not converting, improve conversions, why is this page not working. Canonical file: `skills/page-cro/SKILL.md`.
 - `pricing-page` (vendored): Design or rewrite a high-converting SaaS pricing page: plan design, structure, copy, FAQs, layout patterns, experiments. Canonical file: `skills/pricing-page/SKILL.md`.

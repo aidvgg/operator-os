@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Read local outreach trackers and list outstanding follow-ups."""
+import argparse
+import csv
+import json
+import re
+from collections import Counter
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PERSONAL = ROOT / "personal/funnel.json"
+DEMO = ROOT / "knowledge/ops/funnel.json"
+DEMO_CSV = ROOT / "templates/funnel-demo.csv"
+FIELDS = ("id", "sent", "reply", "followed", "held")
+UNKNOWN = object()
+
+
+def is_demo_csv(path):
+    if path == DEMO_CSV.resolve():
+        return True
+    if path.suffix.lower() != ".csv":
+        return False
+    try:
+        sample = DEMO_CSV.read_bytes()
+    except FileNotFoundError:
+        return False
+    with path.open("rb") as candidate:
+        return candidate.read(len(sample) + 1) == sample
+
+
+def local_rows(path, tab):
+    if path.suffix.lower() == ".csv" and tab is None:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            return list(csv.reader(stream, strict=True))
+    if path.suffix.lower() != ".xlsx" or not isinstance(tab, str) or not tab:
+        raise ValueError("use a CSV or an XLSX with a tab name")
+    try:
+        from openpyxl import load_workbook
+    except ImportError:
+        raise ValueError("XLSX needs openpyxl") from None
+    book = load_workbook(path, read_only=True)
+    try:
+        return list(book[tab].values)
+    finally:
+        book.close()
+
+
+def day(value):
+    if value is UNKNOWN or value is None:
+        return value
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value).strip())
+    except ValueError:
+        return UNKNOWN
+
+
+def read_source(rows, columns, label, interval, today, out, uncertain):
+    def gap(reason, *metrics):
+        out["gaps"].append(f"{label}: {reason}")
+        uncertain.update(metrics)
+
+    headers = [str(v).strip().casefold() for v in next(iter(rows), [])]
+    indices = {}
+    for field in FIELDS:
+        header = columns.get(field, "").strip().casefold()
+        if header and headers.count(header) == 1:
+            indices[field] = headers.index(header)
+        else:
+            affected = {"id": ("sent", "replies"), "sent": ("sent", "replies"), "reply": ("replies",)}
+            gap(f"missing or ambiguous {field} column", *affected.get(field, ()))
+
+    contacts = []
+    for number, row in enumerate(rows[1:], 2):
+        if not any(v is not None and str(v).strip() for v in row):
+            continue
+        if len(row) > len(headers):
+            gap(f"row {number} has extra cells", "sent", "replies")
+            continue
+        cells = {}
+        for field in FIELDS:
+            i = indices.get(field)
+            v = row[i] if i is not None and i < len(row) else UNKNOWN
+            cells[field] = None if v is None or isinstance(v, str) and not v.strip() else v
+        contacts.append((number, cells))
+
+    ids = Counter(str(x["id"]).strip() for _, x in contacts)
+    for number, cells in contacts:
+        contact = str(cells["id"]).strip()
+        if cells["id"] in (None, UNKNOWN) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", contact) or ids[contact] > 1:
+            gap(f"row {number} needs a unique opaque ID", "sent", "replies")
+            continue
+        sent, reply, followed = (day(cells[key]) for key in ("sent", "reply", "followed"))
+        if sent is UNKNOWN or sent is None and any(cells[k] not in (None, UNKNOWN) for k in ("reply", "followed")):
+            gap(f"row {number} has an unknown send date", "sent", "replies")
+            continue
+        if sent and sent > today:
+            continue
+        for key, event in (("reply", reply), ("followed", followed)):
+            if event is UNKNOWN or event and (not sent or event < sent):
+                gap(f"row {number} has an unknown {key} date", *(("replies",) if key == "reply" else ()))
+                if key == "reply":
+                    reply = UNKNOWN
+                else:
+                    followed = UNKNOWN
+        if not sent:
+            continue
+        out["sent"] += 1
+        if isinstance(reply, date) and reply <= today:
+            out["replies"] += 1
+            continue
+        held = "" if cells["held"] is None else str(cells["held"]).strip().casefold()
+        if held not in ("", "no", "yes"):
+            gap(f"row {number} has unknown hold status")
+        elif held != "yes" and reply is not UNKNOWN and followed is not UNKNOWN and not (followed and followed <= today):
+            due = sent + timedelta(days=interval)
+            state = "overdue" if due < today else "today" if due == today else "upcoming"
+            out["followups"].append(dict(source=label, id=contact, due=due.isoformat(), state=state))
+
+
+def report(config, today):
+    out = dict(as_of=today.isoformat(), sent=0, replies=0, followups=[], gaps=[])
+    uncertain = set()
+    try:
+        cfg = json.loads(config.read_text(encoding="utf-8"))
+        columns, days, sources = (cfg[k] for k in ("columns", "follow_up_days", "sources"))
+        mapped = [v.strip().casefold() for v in columns.values()]
+        if len(mapped) != len(set(mapped)) or type(days) is not int or days < 0 or not isinstance(sources, list) or not sources:
+            raise ValueError
+        seen, labels = set(), set()
+        for source in sources:
+            label, tab = source["label"], source.get("tab")
+            path = (config.parent / source["path"]).resolve()
+            if not isinstance(label, str) or not label.strip() or label in labels or (path, tab) in seen:
+                raise ValueError
+            seen.add((path, tab))
+            labels.add(label)
+            try:
+                if config.resolve() != DEMO and is_demo_csv(path):
+                    out["gaps"].append(f"{label}: fictional demo CSV; select your own tracker")
+                    uncertain.update(("sent", "replies"))
+                    continue
+                rows = local_rows(path, tab)
+            except Exception as error:
+                detail = str(error) if type(error) is ValueError and str(error) == "XLSX needs openpyxl" else "cannot read source or tab"
+                out["gaps"].append(f"{label}: {detail}")
+                uncertain.update(("sent", "replies"))
+                continue
+            read_source(rows, columns, label, days, today, out, uncertain)
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, OverflowError):
+        out["gaps"].append("invalid or unreadable funnel configuration")
+        uncertain.update(("sent", "replies"))
+    for metric in uncertain:
+        out[metric] = None
+    out["followups"].sort(key=lambda x: (x["due"], x["source"], x["id"]))
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=PERSONAL if PERSONAL.exists() else DEMO)
+    parser.add_argument("--as-of", type=date.fromisoformat, default=date.today(), metavar="YYYY-MM-DD")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    out = report(args.config, args.as_of)
+    demo = args.config.resolve() == DEMO
+    out["mode"] = "fictional_demo" if demo else "configured"
+    if args.json:
+        print(json.dumps(out, indent=2))
+    else:
+        heading = "Fictional demo" if demo else "Configured tracker"
+        print(f"Outreach as of {out['as_of']} ({heading})")
+        for metric in ("sent", "replies"):
+            print(metric.title(), out[metric] if out[metric] is not None else "unknown")
+        if out["gaps"]:
+            print("Partial report. Only confirmed outstanding follow-ups are listed.")
+        for x in out["followups"]:
+            print(f"{x['due']}  {x['state']}  {x['source']}  {x['id']}")
+        if not out["followups"]:
+            print("Follow-ups unknown or incomplete" if out["gaps"] else "No outstanding follow-ups")
+        for gap in out["gaps"]:
+            print(f"Incomplete: {gap}")
+    return int(bool(out["gaps"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

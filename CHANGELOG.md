@@ -14,6 +14,9 @@ for Windows, and a new `windows` CI job runs its checks. And `run-coding-session
 builds with an interview, a spec and tickets, using seven vendored plan-and-build skills. Existing
 Codex clones must re-arm hook trust because `.codex/hooks.json` changed.
 
+It also carries what was merged since 2.3.0: a local outreach report, a detailed weekly brief,
+more proposal table options and an optional add-on for a self-hosted Rakazo server.
+
 ### Migration
 
 What an existing operator must act on when taking this release. The procedure is in `SETUP.md`,
@@ -41,6 +44,9 @@ section 7, Upgrades.
 - First publish. Pushing the template's whole history to an empty remote for the first time is
   refused by the push scan on older commits (`agent-adapter-check-broken`), on every platform.
   `SETUP.md` section 5, The escape hatch, item 3, has the sanctioned remedy.
+- Existing operators can say “update my operating preferences” to change individual
+  settings. Keep your personal files and identity edits when merging. The demo
+  tracker stays fictional. See [local outreach setup](SETUP.md#local-outreach-setup).
 
 ### Security
 
@@ -161,6 +167,15 @@ section 7, Upgrades.
   developer suites that need symlink privilege, `os.getuid` or the Unix-only `termios` module, or
   that start an extensionless script or shell stub as a program, stay Linux-only, and the workflow
   names them. The Linux job keeps every step and gains the two new suites.
+- A read-only local CSV or Excel outreach report with dated follow-ups and source gaps.
+  Configured trackers also appear in the offline morning brief.
+- A detailed weekly business brief with current and prior-week evidence, and optional
+  onboarding for local standing orders and tracker settings.
+- Custom proposal tables support additional columns and widths. Scope subsections can
+  start on a new page, and discussion documents can omit signatures.
+- An optional add-on for a self-hosted Rakazo server: `scripts/rakazo-host` for its settings,
+  first account, checked backups, restore drill and Docker guard, and `scripts/agent-git`, which
+  gives its bots this repo's destructive-git check. Steps and limits in [`docs/rakazo.md`](docs/rakazo.md).
 
 ### Fixed
 
@@ -181,6 +196,8 @@ section 7, Upgrades.
 - The proposal generator handed Chrome `file://` plus a path, which is not a file address on Windows
   and breaks on a space or `#` in the path. It now uses `pathToFileURL`, as the invoice generator
   already did.
+- Expired reference pages have their own section in the deadline clock. Use
+  `scripts/horizon --pages` to list them.
 - The net line budget counts end-to-end browser specs as tests, which are reported, not budgeted.
   Files under an `e2e/` directory and files named `*.e2e.ts` or `*.e2e.tsx` used to count as source,
   so one new spec could push a coding session over its budget.

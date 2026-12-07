@@ -26,6 +26,14 @@ jobs:
       - name: Run repo-doctor
         run: ./scripts/repo-doctor
 
+      - name: Run operator workflow fixtures
+        run: |
+          python -m pip install openpyxl==3.1.5
+          ./scripts/test-funnel
+          ./scripts/test-operator-workflows
+          ./scripts/test-horizon
+          ./scripts/test-proposal-layout
+
       - name: Check generated agent adapters are current
         run: ./scripts/sync-agent-adapters --check
 
@@ -70,6 +78,12 @@ jobs:
 
       - name: Run agent adapter fixtures
         run: ./scripts/test-agent-adapters
+
+      - name: Run Rakazo host fixtures
+        run: ./scripts/test-rakazo-host
+
+      - name: Run Rakazo guarded git fixtures
+        run: ./scripts/test-agent-git
 
       - name: Run run-coding-session script tests
         run: python3 -m unittest discover -s skills/run-coding-session/scripts -p 'test_*.py'
