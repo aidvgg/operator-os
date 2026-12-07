@@ -146,6 +146,36 @@ class ReaderTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.collect(name), b"nested\n")
 
+    @unittest.skipUnless(os.name == "nt", "requires Windows directory junctions")
+    def test_refuses_junction_in_parent_path(self):
+        name = "notes/chapter/page.md"
+        source = self.fixture(name, b"fixture\n")
+        link = self.root / "notes"
+        with tempfile.TemporaryDirectory(dir=self.root.parent) as directory:
+            outside = Path(directory) / "chapter"
+            outside.mkdir()
+            (outside / "page.md").write_bytes(b"fixture\n")
+            source.unlink()
+            source.parent.rmdir()
+            link.rmdir()
+            target = os.path.relpath(directory, self.root)
+            try:
+                made = subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "notes", target],
+                                      cwd=self.root, capture_output=True)
+            except OSError as error:
+                self.skipTest(f"directory junction unavailable: {error}")
+            if made.returncode:
+                self.skipTest(f"mklink /J exited {made.returncode}")
+            try:
+                for spelling in (name, str(Path(name))):
+                    with self.subTest(spelling=spelling):
+                        result = self.run_reader(spelling)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(result.stdout, b"")
+                        self.assertIn(b"symlinks are outside this reader's scope", result.stderr)
+            finally:
+                link.rmdir()
+
     def test_anchored_and_noncanonical_spellings_are_refused_as_paths(self):
         self.fixture("allowed.md", b"allowed\n")
         self.fixture("knowledge/nested.md", b"nested\n")

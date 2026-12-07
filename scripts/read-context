@@ -47,7 +47,8 @@ def source_bytes(name):
     target = ROOT
     for part in rel.parts:
         target = target / part
-        if target.is_symlink():
+        if target.is_symlink() or (sys.platform == "win32" and target.exists()
+                                   and not target.resolve(strict=True).is_relative_to(ROOT)):
             raise ValueError("symlinks are outside this reader's scope")
     tracked = subprocess.run(["git", "--literal-pathspecs", "-C", str(ROOT), "ls-files", "--error-unmatch", "--", name],
                              capture_output=True)

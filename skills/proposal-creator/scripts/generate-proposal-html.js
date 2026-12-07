@@ -484,11 +484,15 @@ console.log(`HTML written: ${htmlPath} (${(fs.statSync(htmlPath).size / 1024).to
 // ---------------------------------------------------------------- PDF ------
 if (flags.htmlOnly) process.exit(0);
 
-// --chrome, then CHROME_BIN, then the usual macOS and Linux install paths.
+// --chrome, then CHROME_BIN, then the standard install paths.
 // Same candidate list as the invoice generator; keep the two in step.
+const windowsRoots = process.platform === 'win32'
+  ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+  : [];
 const chromeCandidates = [
   flags.chrome,
   process.env.CHROME_BIN,
+  ...windowsRoots.filter(Boolean).map(root => path.join(root, 'Google/Chrome/Application/chrome.exe')),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
   '/usr/bin/google-chrome',
@@ -499,7 +503,8 @@ const chromeCandidates = [
 ].filter(Boolean);
 const chrome = chromeCandidates.find((c) => fs.existsSync(c));
 if (!chrome) {
-  console.error('FAIL: no Chrome binary found (set CHROME_BIN or pass --chrome; looked in the default macOS and Linux paths for google-chrome, google-chrome-stable, chromium, chromium-browser). HTML was written; PDF was not.');
+  const windowsNote = windowsRoots.length ? ' and the standard Windows Chrome locations' : '';
+  console.error(`FAIL: no Chrome binary found (set CHROME_BIN or pass --chrome; looked in the default macOS and Linux paths for google-chrome, google-chrome-stable, chromium, chromium-browser${windowsNote}). HTML was written; PDF was not.`);
   process.exit(1);
 }
 
