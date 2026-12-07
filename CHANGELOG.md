@@ -38,9 +38,16 @@ section 7, Upgrades.
   them (`grill-me`, `to-spec`, `to-tickets`, `implement`, `setup-matt-pocock-skills`) are marked to
   run only when you ask for them by name or when `run-coding-session` reaches their step; `grilling`
   and `tdd` can be started by the model.
-- The net line budget: nothing changes unless you already installed it. If you did, its hooks run
-  the script in this repository, so the end-to-end spec fix below arrives with the merge, and the
-  skill now states that one budget covers the whole build, every ticket together.
+- The net line budget now asks. Your instance has no approval record yet, so the next session's
+  start prints one line telling the agent to ask you for a budget number (300 is the default) or a
+  no. Answer it, or record it yourself with
+  `python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by NAME` or
+  `--decline --by NAME`, and commit `knowledge/ops/loc-budget.json`. An approved record wires what is
+  missing on each machine at its next session start; a hand install from an earlier release is
+  recognised and not duplicated. A decline leaves an earlier hand install in place; remove its hooks
+  and pointers by hand if you want it gone. The Codex session-start entry is part of the
+  `.codex/hooks.json` change above, so the one re-arm of hook trust covers it. One budget covers
+  the whole build, every ticket together.
 - First publish. Pushing the template's whole history to an empty remote for the first time is
   refused by the push scan on older commits (`agent-adapter-check-broken`), on every platform.
   `SETUP.md` section 5, The escape hatch, item 3, has the sanctioned remedy.
@@ -104,8 +111,19 @@ section 7, Upgrades.
   the finished build. A short stage table names who plans, builds and evaluates, and at what effort,
   without naming any vendor's model. Nothing the skill had is removed: baseline before questions,
   the frozen contract, protected surfaces, executable gates, fresh-context evaluation, the
-  `SELF-VERIFIED` cap and the checkpoint rules. The line budget stays opt-in; when installed, N
+  `SELF-VERIFIED` cap and the checkpoint rules. When the operator approved the line budget, N
   covers the whole build.
+- The net line budget is installed only on the operator's recorded approval, asked at first setup
+  and wired at session start, where it used to be an install the operator ran by hand and agents
+  never ran. `install_loc_budget.py` with no argument now runs the ensure step instead of
+  installing. The checker's default budget is the approved number, and 300 without an approved
+  record; a `LOC_BUDGET` value that is not a whole number from 1 to 999999999 is ignored with one
+  line. The installed hook command names `python3`, so it starts under Windows PowerShell as well as
+  Git Bash, and the hook accepts input that begins with a byte-order mark. A rule path holding a
+  space gets a plain-sentence pointer in `~/.claude/CLAUDE.md`, because an `@` import stops at
+  whitespace. Each user-level file is handled on its own: the first backup is kept, and a file that
+  cannot be read, parsed or written is skipped with one line and left unchanged. `SETUP.md`,
+  `CLAUDE.md`, `skills/README.md` and the skill and its reference say the same.
 - The `run-coding-session` registry trigger, the coding row of the `CLAUDE.md` task table, its skill
   summary bullet, `skills/README.md` and `SETUP.md` say the same thing as the skill.
 - On Windows, `scripts/sync-agent-adapters` and `scripts/repo-doctor` take "executable" and "100644"
@@ -124,7 +142,7 @@ section 7, Upgrades.
   passed to that one command only, so a tracked symlink no longer needs a privilege most accounts
   lack. The live tree's setting, the range, the 50-commit cap and every exit message are unchanged.
 - `.codex/hooks.json`: each hook gains a `commandWindows` form beside its unchanged POSIX `command`.
-  The two report hooks end in `; exit 0` there, because PowerShell 5.1 cannot parse `|| true`.
+  The three session-start hooks end in `; exit 0` there, because PowerShell 5.1 cannot parse `|| true`.
 - The vendored library grows from 17 to 24 skills. `CLAUDE.md`, `skills/README.md` and `SETUP.md`
   name the seven new ones, `skills/README.md` and `SETUP.md` carry the count of 24, and `README.md`
   names the new licence file.
@@ -176,6 +194,15 @@ section 7, Upgrades.
 - An optional add-on for a self-hosted Rakazo server: `scripts/rakazo-host` for its settings,
   first account, checked backups, restore drill and Docker guard, and `scripts/agent-git`, which
   gives its bots this repo's destructive-git check. Steps and limits in [`docs/rakazo.md`](docs/rakazo.md).
+- The line budget approval record, `knowledge/ops/loc-budget.json` (decision, number, date and who),
+  one per instance; none ships with the template. `install_loc_budget.py` gains the modes
+  `--ensure`, `--approve N --by NAME` and `--decline --by NAME` beside `--check`, and unknown
+  arguments or two modes at once are refused.
+- `scripts/loc-budget-ensure`, the session-start entry that runs the ensure step, wired as a third
+  `SessionStart` entry in `.claude/settings.json` and `.codex/hooks.json` (with its `commandWindows`
+  form). `skills/onboard` gains step E5, which asks for the number or a no and records it.
+- `skills/run-coding-session/scripts/test_install_loc_budget.py`, and new cases in
+  `test_loc_budget.py`, all run against a throwaway home folder and record.
 
 ### Fixed
 

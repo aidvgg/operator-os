@@ -1,13 +1,15 @@
 # ΔLOC budget
 
-Opt-in. The rule binds only after the operator installs it with
-`skills/run-coding-session/scripts/install_loc_budget.py` (see Enforcement below). Once installed, it
-applies to every coding task, in every repository, on every host. A task may grow the codebase by at
-most N net non-blank source lines:
+The rule binds once the operator approves it: first setup asks for a number or a no, and every
+session start wires an approved budget (see Enforcement below). Once wired, it applies to every coding
+task, in every repository, on every host. A task may grow the codebase by at most N net non-blank
+source lines:
 
     ΔLOC = LOC(added) - LOC(removed) <= N
 
-- **N defaults to 300.** Only the user sets or raises N. When a task contract exists, record N in it.
+- **N defaults to the number the operator approved** in `loc-budget.json` under this repository's
+  `knowledge/ops/`, and to 300 only when no approved record exists. Only the user sets
+  or raises N. When a task contract exists, record N in it.
 - **Counted:** code files and extensionless shebang scripts, including untracked files and commits
   made during the session. **Not counted:** tests (reported, not budgeted), HTML, CSS, docs, data,
   config, and dependency, build, vendor or tmp directories.
@@ -28,13 +30,18 @@ most N net non-blank source lines:
   `loc_budget.py set N` only after the user names N. Run `loc_budget.py reset` only after a task is
   accepted and committed, to start the next task's budget.
 
-Enforcement: nothing is wired by default. The operator opts in by running
-`python3 skills/run-coding-session/scripts/install_loc_budget.py` (`--check` reports what is missing
-and changes nothing). Only that operator-run install writes outside the repository: it wires this
-file into `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, and the checker into
-`~/.claude/settings.json` (SessionStart, PreToolUse on edit tools, Stop) and `~/.codex/hooks.json`
-(SessionStart, Stop; they run only after the user trusts them in `/hooks`), backing each changed file
-up as `<file>.bak-loc-budget`. Agents and the onboarding flow never run it. The Stop hook blocks the
-turn up to twice per overrun, then hands the overrun to the user. A Claude session is judged only in
+Enforcement: one approval record per OS instance, `loc-budget.json` under `knowledge/ops/`, decides
+everything, and the template ships without one. Every session start runs `scripts/loc-budget-ensure`,
+the ensure step of `skills/run-coding-session/scripts/install_loc_budget.py`. With an approved record
+it wires whatever is missing on that machine: this file into `~/.claude/CLAUDE.md` and
+`~/.codex/AGENTS.md`, and the checker into `~/.claude/settings.json` (SessionStart, PreToolUse on edit
+tools, Stop) and `~/.codex/hooks.json` (SessionStart, Stop; they run only after the user trusts them
+in `/hooks`), keeping the first copy of each changed file as `<file>.bak-loc-budget`, and says what it
+wired. With a declined record it does nothing. With no record it writes nothing and tells the agent to
+ask the operator for a number or a no; first setup (`/onboard`) asks the same question. Record the
+answer with `install_loc_budget.py --approve N --by NAME` (which then wires) or `--decline --by NAME`;
+`--check` changes nothing and exits 1 when wiring is missing. A file the installer cannot use is
+skipped with one line and left as it is. The Stop hook blocks the turn up to twice per overrun, then
+hands the overrun to the user. A Claude session is judged only in
 repos where it used an edit tool. The rationale: agents grow codebases by default, so an explicit
 net-growth ceiling forces the smaller design and makes deletion the way to pay for new code.

@@ -362,6 +362,18 @@ D10 already covers `knowledge/clients/README.md` and `knowledge/ops/tools-and-st
 `TODO(onboard): ...` line is tolerated by every check; a dangling backticked path is not. Never
 clear a finding by adding an allow entry.
 
+E5. The line budget. Ask once, through the host's question dialog where there is one (pickable
+answers, the recommended one first), otherwise in chat: "Agents that write code for you can be held
+to a limit on how many lines one coding task may add. Do you want that limit, and at what number?
+300 is the usual choice, and no is fine too." Offer 300 (recommended), a number they name, and no.
+For a number N run
+`python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by "<FULL_NAME>"`;
+for a no run the same script with `--decline --by "<FULL_NAME>"`. Leave out `--by` when answer 1
+was skipped. Approving also wires the budget into the user-level files under `~/.claude` and
+`~/.codex`, keeping the first copy of each; show the person the lines it printed. The record it
+writes, `loc-budget.json` under `knowledge/ops/`, goes into the first snapshot with the rest of
+`knowledge/`. A "skip" runs nothing and leaves no record, so the next session asks again.
+
 ## F. Verification, then the first snapshot
 
 Run all five from the repo root, in this order, and show the person the one-line result of each.

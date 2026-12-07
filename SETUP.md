@@ -175,7 +175,7 @@ guard, not isolation. If you would rather have background agents isolated, chang
 | Drafting through an outside model (`scripts/llm-draft`) | `KIMI_API_KEY` or `MOONSHOT_API_KEY` (kimi) or `DEEPSEEK_API_KEY` (deepseek) in `.env.local`, as the script's header documents. Agents never open `.env.example`, so read it yourself and add any of these names it does not list yet. Prompt text goes to the provider you pick. |
 | Media transcripts (`scripts/transcribe-media`, `scripts/scan-transcript-loops`) | An Apple Silicon Mac, `uv` (for `uvx`, which runs the pinned `mlx-whisper` engine) and `ffmpeg` (for `ffprobe`). No key: transcription runs locally. |
 | PDF text as evidence (`scripts/extract-pdf-text`) | poppler, the same install as `scripts/pdf-check`. |
-| A net-growth line budget on agent coding sessions | `python3 skills/run-coding-session/scripts/install_loc_budget.py`, run by you, never by an agent or onboarding (`--check` reports what is missing and changes nothing). It edits user-level files outside this repo (`~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `~/.codex/AGENTS.md`, `~/.codex/hooks.json`), backing each up first, and the Codex hooks run only after you trust them in `/hooks`. |
+| A net-growth line budget on agent coding sessions | Your answer, recorded in `knowledge/ops/loc-budget.json`. First setup asks you for a number (300 is the default) or a no; an instance without a record is asked at its next session. Record or change it yourself with `python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by NAME` or `--decline --by NAME` (`--check` reports what is missing and changes nothing). Only with an approved record does every session start (`scripts/loc-budget-ensure`) wire what is missing on that machine, in user-level files outside this repo (`~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `~/.codex/AGENTS.md`, `~/.codex/hooks.json`), keeping the first copy of each; the Codex hooks run only after you trust them in `/hooks`. |
 | Always-on bots on a self-hosted Rakazo server, working in a clone of this repo (`scripts/rakazo-host`, `scripts/agent-git`) | A Linux host with Docker that stays on (WSL2 counts). Follow [the Rakazo how-to](docs/rakazo.md) step by step, in its order, and read its limits. |
 
 ---
@@ -757,7 +757,8 @@ routes durable facts and real commitments into their existing owner files. No tr
 greenfield: baseline first, a `grill-me` interview, a spec and tickets in the task folder, a frozen
 task contract, one fresh builder per ticket with a commit each, executable gates, and one
 fresh-context evaluation of the finished build. Not for a one- or two-file fix. Its line budget is
-opt-in (see the optional table in section 2).
+installed only on your recorded approval, asked at first setup and wired at session start (see the
+optional table in section 2).
 
 **The vendored craft library** - 24 third-party reference skills for copy, page types, CRO, SEO,
 design-engineering, and planning and building code (`grill-me`, `grilling`, `to-spec`,

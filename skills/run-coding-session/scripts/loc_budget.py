@@ -24,7 +24,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from observe_repo import CODE_EXTENSIONS, SKIP_DIRS, is_test  # one owner for source/test classes
 
-DEFAULT_BUDGET = int(os.environ.get("LOC_BUDGET", "300"))
 MAX_BLOCKS = 2  # forced passes per overrun before it is handed to the user
 LIVE_SECONDS = 24 * 3600
 STATE = Path(os.environ.get("LOC_BUDGET_STATE", Path.home() / ".claude" / "loc-budget"))
@@ -134,15 +133,42 @@ def measure(root: str, repo: dict) -> dict:
 
 def load(path: Path) -> dict:
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
+
+
+# The operator's answer for this OS instance, kept in its repo: approved with a number, or declined.
+RECORD = Path(os.environ.get("LOC_BUDGET_RECORD") or RULE.parents[3] / "knowledge" / "ops" / "loc-budget.json")
+
+
+def decision() -> dict:
+    """The recorded decision, or {} when there is none or it cannot be read."""
+    record = load(RECORD)
+    if not isinstance(record, dict) or record.get("decision") not in ("approved", "declined"):
+        return {}
+    budget = record.get("budget")
+    return record if record["decision"] == "declined" or (type(budget) is int and budget > 0) else {}
+
+
+def budget_number(text: str) -> int | None:
+    """The one rule for a budget a person types: 1 to 9 ASCII digits, above zero."""
+    return int(text) if re.fullmatch(r"[0-9]{1,9}", text) and int(text) > 0 else None
+
+
+RECORDED = decision()
+FALLBACK = RECORDED["budget"] if RECORDED.get("decision") == "approved" else 300
+SET = os.environ.get("LOC_BUDGET")
+VALID = budget_number(SET.strip()) if SET is not None else None
+if SET is not None and not VALID:
+    print(f"LOC_BUDGET={SET[:40]!r} ignored: not a whole number from 1 to 999999999; using {FALLBACK}", file=sys.stderr)
+DEFAULT_BUDGET = VALID or FALLBACK
 
 
 def save(path: Path, state: dict) -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(f".{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(state))
+    temporary.write_text(json.dumps(state), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -157,7 +183,7 @@ def track(repos: dict, path: str | None, touched: bool = False) -> None:
 
 
 def hook(host: str) -> int:
-    event = json.load(sys.stdin)
+    event = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))  # PowerShell 5.1 pipes a BOM first
     session = re.sub(r"[^\w.-]", "_", str(event.get("session_id") or ""))
     if not session:
         return 0

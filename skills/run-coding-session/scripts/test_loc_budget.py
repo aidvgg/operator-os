@@ -23,7 +23,8 @@ class LocBudgetTests(unittest.TestCase):
         self.repo = Path(self.temporary.name) / "repo"
         self.repo.mkdir()
         self.env = {**os.environ, "LOC_BUDGET_STATE": str(Path(self.temporary.name) / "state"), "LOC_BUDGET": "300",
-                    "PYTHONIOENCODING": "utf-8"}  # the report holds a delta sign; read it the same on every locale
+                    "PYTHONIOENCODING": "utf-8",  # the report holds a delta sign; read it the same on every locale
+                    "LOC_BUDGET_RECORD": str(Path(self.temporary.name) / "no-record.json")}  # never the instance's record
         for args in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
             self.git(*args)
         self.write("src/old.py", lines(150, "old"))
@@ -123,6 +124,82 @@ class LocBudgetTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("LOC +0 net non-blank source lines", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_default_budget_comes_from_an_approved_record(self) -> None:
+        record = Path(self.temporary.name) / "loc-budget.json"
+        self.env = {key: value for key, value in self.env.items() if key != "LOC_BUDGET"}
+        self.env["LOC_BUDGET_RECORD"] = str(record)
+        record.write_text(json.dumps({"decision": "approved", "budget": 120, "date": "2026-01-01", "by": "t"}))
+        self.hook("SessionStart", source="startup")
+        self.edit("src/feature.py", lines(150))
+        self.assertIn("budget 120", self.hook("Stop")["reason"])
+        self.env["LOC_BUDGET"] = "200"  # a number set for this run still wins
+        self.hook("SessionStart", source="clear")
+        self.assertEqual(self.hook("Stop"), {})
+
+    def test_default_budget_is_300_without_an_approved_record(self) -> None:
+        record = Path(self.temporary.name) / "loc-budget.json"
+        self.env = {key: value for key, value in self.env.items() if key != "LOC_BUDGET"}
+        self.env["LOC_BUDGET_RECORD"] = str(record)
+        (self.repo / "scratch.py").unlink()
+        for content in (None, {"decision": "declined", "budget": 120, "date": "2026-01-01", "by": "t"}):
+            if content:
+                record.write_text(json.dumps(content))
+            self.assertIn("budget 300", self.run_script("check").stdout)
+
+    def test_hook_input_may_begin_with_a_byte_order_mark(self) -> None:
+        for name in ("SessionStart", "Stop"):  # PowerShell 5.1 puts one in front of what it pipes
+            event = {"session_id": "s1", "hook_event_name": name, "source": "startup", "cwd": str(self.repo)}
+            result = subprocess.run(
+                ["python3", str(SCRIPT), "hook", "codex"], input=b"\xef\xbb\xbf" + json.dumps(event).encode(),
+                capture_output=True, env=self.env, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        state = json.loads((Path(self.env["LOC_BUDGET_STATE"]) / "s1.json").read_text(encoding="utf-8"))
+        self.assertEqual([Path(root).resolve() for root in state["repos"]], [self.repo.resolve()])
+
+    def test_check_and_hook_run_on_a_non_utf8_locale(self) -> None:
+        self.env.update(PYTHONUTF8="0", PYTHONIOENCODING="cp1251")
+        (self.repo / "scratch.py").unlink()
+        self.hook("SessionStart", source="startup")
+        self.edit("src/feature.py", lines(350))
+        self.assertIn("LOC +350", self.hook("Stop")["reason"])
+        result = self.run_script("check")  # prints the ΔLOC line, which cp1251 cannot encode
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("LOC +350", result.stdout)
+
+    def test_an_invalid_budget_value_falls_back_with_one_line(self) -> None:
+        record = Path(self.temporary.name) / "loc-budget.json"
+        self.env["LOC_BUDGET_RECORD"] = str(record)
+        (self.repo / "scratch.py").unlink()
+        for content, fallback in ((None, 300), ({"decision": "approved", "budget": 120, "date": "2026-01-01", "by": "t"}, 120)):
+            if content:
+                record.write_text(json.dumps(content))
+            for value in ("abc", "-5", "0", "", chr(0x663)):
+                self.env["LOC_BUDGET"] = value
+                result = self.run_script("check")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"budget {fallback}", result.stdout)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertIn("ignored", result.stderr)
+        self.hook("SessionStart", source="startup")  # the hook entry runs too, the last bad value still set
+        self.assertEqual(self.hook("Stop"), {})
+
+    def test_a_budget_value_too_long_is_refused_and_spaces_around_one_are_allowed(self) -> None:
+        self.env["LOC_BUDGET_RECORD"] = str(Path(self.temporary.name) / "loc-budget.json")
+        (self.repo / "scratch.py").unlink()
+        for value in ("1234567890", "9" * 5000):
+            self.env["LOC_BUDGET"] = value
+            result = self.run_script("check")
+            self.assertNotIn("Traceback", result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("budget 300", result.stdout)
+            self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+            self.assertIn("ignored", result.stderr)
+        self.env["LOC_BUDGET"] = " 120\n"
+        result = self.run_script("check")
+        self.assertIn("budget 120", result.stdout)
+        self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

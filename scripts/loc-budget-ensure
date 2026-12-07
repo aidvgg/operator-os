@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Session-start entry: run the line budget installer's ensure step (skills/run-coding-session)."""
+import subprocess
+import sys
+from pathlib import Path
+
+INSTALLER = Path(__file__).resolve().parent.parent / "skills" / "run-coding-session" / "scripts" / "install_loc_budget.py"
+raise SystemExit(subprocess.run([sys.executable, str(INSTALLER), "--ensure"]).returncode)

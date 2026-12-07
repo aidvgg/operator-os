@@ -299,7 +299,7 @@ def powershell_parse_errors(command):
 class CodexWindowsCommandTest(unittest.TestCase):
     def test_every_codex_hook_has_a_windows_form(self):
         hooks = list(codex_hooks())
-        self.assertEqual(4, len(hooks))
+        self.assertEqual(5, len(hooks))
         for event, hook in hooks:
             posix, windows = hook["command"], hook.get("commandWindows", "")
             with self.subTest(event=event, command=posix):

@@ -64,7 +64,7 @@ project has a recorded product contract and initializer plan.
 Run the `grilling` skill on the evidence already gathered. Ask the whole frontier each round, with
 no cap on questions, and ask only when the answer would change behavior, architecture, risk, or an
 external effect. Put the recommended default in each question. Do not ask for facts available in
-the repository. When the operator opted in to the ΔLOC budget (section 5) and the plan looks larger
+the repository. When the operator approved the ΔLOC budget (section 5) and the plan looks larger
 than its default, ask the user for N here.
 
 Proceed without a question when the request and repository already determine the answer. State a
@@ -106,8 +106,8 @@ Read [`references/task-contract-and-evaluation.md`](references/task-contract-and
 1. Run `to-spec`. It writes `spec.md` from the interview without a second interview.
 2. Create or update one active task from `assets/harness/TASK.md.template`. Its Objective and
    Non-goals point at the spec instead of restating it. It owns what the spec lacks: status, risk,
-   protected surfaces, the acceptance table, validation commands, rollback, N when the ΔLOC budget
-   is installed, and the receipt.
+   protected surfaces, the acceptance table, validation commands, rollback, N when the operator
+   approved the ΔLOC budget, and the receipt.
 3. Run `to-tickets` on the spec. Each ticket is one slice for section 6. Every acceptance criterion
    in a ticket names the row of the contract's acceptance table it serves; a criterion with no row
    changes the contract or the ticket before `READY`.
@@ -120,10 +120,10 @@ Before implementation:
 3. Mark acceptance tests, public contracts, migrations, and quality gates as protected surfaces.
 4. Demonstrate a red test for a bug or new behavior when the repository can express one without
    fabricating an implementation.
-5. If the operator opted in to the ΔLOC budget (installed with
-   `skills/run-coding-session/scripts/install_loc_budget.py`, never by default), record the budget N
-   from [`references/delta-loc-budget.md`](references/delta-loc-budget.md). The default is 300 and
-   only the user raises it. N covers the whole build, every ticket together.
+5. If the operator approved the ΔLOC budget (recorded in `loc-budget.json` under `knowledge/ops/`, asked at
+   first setup and wired at session start), record the budget N from
+   [`references/delta-loc-budget.md`](references/delta-loc-budget.md). The default is the approved
+   number and only the user raises it. N covers the whole build, every ticket together.
 6. Move the task to `READY` only when every criterion is falsifiable and no product decision is
    hiding inside implementation.
 
@@ -149,7 +149,7 @@ slices. The builder may add implementation tests, but changes to protected surfa
 contract revision and an explicit reason before implementation continues.
 
 After each slice, run the narrowest relevant checks. Before evaluation, run the unified task gate
-and, when the ΔLOC budget is installed,
+and, when the operator approved the ΔLOC budget,
 `python3 skills/run-coding-session/scripts/loc_budget.py check --repo <target>`, then inspect the
 diff for scope drift, placeholders, duplicated patterns, unhandled states, public contract changes,
 and unrelated edits. Fit an overrun by deleting what the change made obsolete, never by cutting

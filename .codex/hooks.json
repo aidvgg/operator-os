@@ -20,6 +20,14 @@
             "statusMessage": "horizon",
             "additionalContextLimit": 3000,
             "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/loc-budget-ensure\" 2>&1 || true",
+            "commandWindows": "python3 \"$(git rev-parse --show-toplevel)/scripts/loc-budget-ensure\"; exit 0",
+            "statusMessage": "line budget",
+            "additionalContextLimit": 2000,
+            "timeout": 60
           }
         ]
       }
