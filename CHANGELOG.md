@@ -122,7 +122,10 @@ section 7, Upgrades.
   Git Bash, and the hook accepts input that begins with a byte-order mark. A rule path holding a
   space gets a plain-sentence pointer in `~/.claude/CLAUDE.md`, because an `@` import stops at
   whitespace. Each user-level file is handled on its own: the first backup is kept, and a file that
-  cannot be read, parsed or written is skipped with one line and left unchanged. `SETUP.md`,
+  cannot be read, parsed or written is skipped with one line and left unchanged. One known gap: a
+  hook file that parses but cannot be written back as UTF-8 (it holds an escaped lone surrogate) is
+  emptied by the failed write although its skip line says left unchanged, and its `.bak-loc-budget`
+  copy holds the original. `SETUP.md`,
   `CLAUDE.md`, `skills/README.md` and the skill and its reference say the same.
 - The `run-coding-session` registry trigger, the coding row of the `CLAUDE.md` task table, its skill
   summary bullet, `skills/README.md` and `SETUP.md` say the same thing as the skill.

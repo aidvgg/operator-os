@@ -429,7 +429,9 @@ Plain text, short, in this order:
 
 ## What this skill does not do
 
-- It does not push, create a remote, or touch anything outside this folder.
+- It does not push, create a remote, or touch anything outside this folder, with one exception:
+  when the person approves a line budget in E5, the approve command wires it into the user-level
+  files under `~/.claude` and `~/.codex`.
 - It does not set up rclone, launchd jobs, Chrome, node or provider keys; it names them.
 - It does not grant any `knowledge/` licence beyond this one-time rebrand and wipe; after the
   commit, the normal write rules in `CLAUDE.md` apply.
@@ -444,6 +446,8 @@ For a preference-only update, verify the requested settings and report exactly w
 - The five F commands print the stated lines.
 - `knowledge/business/invoices/PAYMENT-DETAILS.md` exists and was never read by a tool call
   (the B3 `open` that hands it to their editor is the one exception).
+- The E5 answer matches the tree: `loc-budget.json` under `knowledge/ops/` says approved with the
+  person's number or declined, or is absent after a skip.
 - One commit titled `Make Operator OS mine: <BUSINESS>` is at `HEAD`; `git status --porcelain`
   is empty except gitignored paths; no push happened.
 - Every fact in the rewritten files came from the interview or the tree; every gap is a
