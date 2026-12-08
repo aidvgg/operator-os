@@ -6,6 +6,47 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
 
 ## [Unreleased]
 
+### Security
+
+- The tool-call guard is now a union. The earlier text checks run first, word for word, and keep
+  their refusal texts; a command parser runs second and refuses the same destructive git command
+  or key-file read written another way (substitutions, variables, quoting, redirects, pathspecs
+  read from files, unusual git options). One 7-second deadline covers both, inside the hosts'
+  10-second hook timeout. An oversized command, a passed deadline, an internal error, a malformed
+  envelope or hook input that is not valid UTF-8 JSON refuses, a rule of the earlier checks that
+  crashes now refuses instead of passing, and a guard that cannot load refuses every guarded call.
+  See [`docs/guard.md`](docs/guard.md).
+- On Windows, the earlier checks are 2.4.0's, so its readings stay in force as the union's first
+  half: Git Bash and Cygwin drive spellings, 8.3 short names, the backslash and `~` readings, and
+  the refusal of a non-object envelope, each with its released text. Where there is no alarm
+  signal the whole union runs in 2.4.0's worker: a fresh secret per call, only a well-formed answer
+  that carries it accepted, and a timeout, a failed worker or any other answer refuses. The parent
+  does not load the parser there. 2.4.0's stated Windows limits still hold: PowerShell and cmd
+  syntax is not parsed.
+- The git hook now also refuses an envelope with no tool input, an empty object `{}` included, as
+  the env hook already did.
+- The two hooks, `scripts/agent-guard`, `scripts/agent-mutate` and `scripts/agent-apply-inbox`
+  load the guard by its path, ignore modules planted beside them, and keep bytecode only in
+  `~/.cache/operator-os/pycache`, made 0700; on Windows they keep none.
+- In `.claude/settings.json` the git guard also covers the Monitor tool.
+
+### Changed
+
+- `scripts/agent-guard` gains `--cwd` (default: the caller's folder) and honors `--root` before or
+  after the surface name; surfaces and exit codes are unchanged. `scripts/agent-git` passes the
+  bots' working folder.
+- `scripts/test-git-guard` gains a `--quick` tier, which both CI jobs, `checks` on Linux and
+  `windows` on Windows, run on every push and pull request beside `scripts/test-windows-guards`. A
+  new workflow, `guard-suite.yml`, runs the full suite and `scripts/test-windows-guards` on Linux
+  and on Windows when a change touches the guard library, the hooks, the entry points, the wiring
+  files or either suite. A family that needs something Windows lacks is skipped there with its
+  reason printed. The suite prints the number of assertions it ran, and the docs no longer restate
+  it.
+- `scripts/test-windows-guards` expects the git hook to refuse an empty object `{}`, where 2.4.0
+  allowed it.
+- `.codex/hooks.json` and `.grok/hooks/guards.json` are unchanged, so Codex hook trust needs no
+  re-arm.
+
 ## [2.4.0] - 2026-12-08
 
 Two things in one release. The operator path (both guards, the git hooks, the doctor, the adapter
@@ -218,33 +259,6 @@ section 7, Upgrades.
 - The installer tests keep their script copies, homes and approval records in temporary directories
   even when the path contains spaces. The checker tests measure disposable repositories with their
   own session state.
-
-### Security
-
-- The tool-call guard is now a union. The earlier text checks run first, word for word, and keep
-  their refusal texts; a command parser runs second and refuses the same destructive git command
-  or key-file read written another way (substitutions, variables, quoting, redirects, pathspecs
-  read from files, unusual git options). One 7-second deadline covers both, inside the hosts'
-  10-second hook timeout. An oversized command, a passed deadline, an internal error, a malformed
-  envelope or hook input that is not valid UTF-8 JSON refuses, a rule of the earlier checks that
-  crashes now refuses instead of passing, and a guard that cannot load refuses every guarded call.
-  Where there is no alarm signal the parser runs in a child process killed at the deadline. See
-  [`docs/guard.md`](docs/guard.md).
-- The two hooks, `scripts/agent-guard`, `scripts/agent-mutate` and `scripts/agent-apply-inbox`
-  load the guard by its path, ignore modules planted beside them, and keep bytecode only in
-  `~/.cache/operator-os/pycache`, made 0700.
-- In `.claude/settings.json` the git guard also covers the Monitor tool.
-
-### Changed
-
-- `scripts/agent-guard` gains `--cwd` (default: the caller's folder) and honors `--root` before or
-  after the surface name; surfaces and exit codes are unchanged. `scripts/agent-git` passes the
-  bots' working folder.
-- `scripts/test-git-guard` gains a `--quick` tier, which CI runs on every push; the full suite runs
-  when a change touches the guard library, the hooks, the entry points, the wiring files or the
-  suite. The suite prints the number of assertions it ran, and the docs no longer restate it.
-- `.codex/hooks.json` and `.grok/hooks/guards.json` are unchanged, so Codex hook trust needs no
-  re-arm.
 
 ### Fixed
 

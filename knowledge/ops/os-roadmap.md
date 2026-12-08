@@ -312,8 +312,8 @@ speak.
 
 ### 9.5 Running it, and keeping it honest
 
-- `scripts/test-git-guard` runs in CI: its quick tier on every push, the full suite when a change
-  touches the guard (`docs/guard.md`, The suite). The complete runner belongs inside the section 4
+- `scripts/test-git-guard` runs in CI on Linux and on Windows: its quick tier on every push, the
+  full suite when a change touches the guard (`docs/guard.md`, The suites). The complete runner belongs inside the section 4
   quality command: pre-push and pre-send, never pre-commit.
 - **Success test:** deliberately break one guardrail, by renaming a path it watches or loosening one
   regex, and the next full run goes red and names that check. If it stays green, the suite is

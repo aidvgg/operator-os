@@ -43,8 +43,12 @@ surface is therefore what an AI coding agent can do inside it, and what can leak
 - The git guard does not resolve aliases defined outside the command, paths held in variables, or
   an apply whose inputs it cannot trace, and it still refuses some harmless commands, such as a
   commit message that names a destructive form. The list is in `docs/guard.md`, Limits.
-- Native Windows is untested. Where there is no alarm signal the deadline runs the parser in a
-  child process; use WSL.
+- On Windows, where there is no alarm signal, the guard runs in a worker process killed at its
+  deadline, and accepts only an answer that carries the fresh secret it handed that call. Both
+  guard suites run there in CI. The guard reads shell syntax only: PowerShell and cmd syntax and
+  path forms can pass. Codex and Grok Build running the hooks on Windows is not verified. The
+  limits are in `docs/guard.md`, Limits.
+- A party that controls the hook process's environment or Python path can defeat the guards.
 - On Codex, hook trust is separate from project trust and is granted interactively per content
   hash. Until you arm it, Codex runs this repo with neither guard and prints no warning.
 - Nothing here protects a machine that is already compromised, a leaked git remote credential, or

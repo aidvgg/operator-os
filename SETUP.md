@@ -69,8 +69,10 @@ where it appears. On native Windows only the operator path is supported, as the 
 says; for everything else use WSL.
 
 **Native Windows.** Git for Windows runs the repository's pre-commit and pre-push hooks locally.
-On pushes and pull requests to `main`, Windows CI runs both guard suites, the doctor, the adapter
-check and fixtures, the line budget tests, and a reader smoke check in both slash spellings. It
+On pushes and pull requests to `main`, Windows CI runs both guard suites (the quick tier of
+`scripts/test-git-guard`, and the full suite when a change touches the guard; `docs/guard.md`, The
+suites), the doctor, the adapter check and fixtures, the line budget tests, and a reader smoke
+check in both slash spellings. It
 also runs `scripts/test-horizon` and `scripts/test-doctor-windows`. The latter checks how the two
 PDF generators select Chrome. Git hook execution is a local check.
 
@@ -582,7 +584,7 @@ Small scripts, each doing one job. They are the OS's reflexes.
 | `scripts/pdf-check` / `scripts/docx-check` | inside the document skills | Proves a generated file is really that format, not renamed text, before you send it. |
 | `scripts/sync-agent-adapters` | after routing or contract changes | Regenerates the cross-model adapter views from one owner. |
 | `.claude/hooks/deny-env-access.py` | every tool call | Scans target fields, scoped selectors, lists, maps, bounded shell forms and patch target headers for a protected env-file target. Known prose and code fields stay writable; malformed envelopes fail closed. Keys are loaded by the wrapper scripts inside their own process. |
-| `.claude/hooks/deny-destructive-git.py` | every shell tool call (in Claude Code, Bash and Monitor) | Denies no-verify commits and pushes, sweep staging (`add -A`, bare-dot adds, `commit -a`), hard resets, forced cleans, worktree-discarding checkout, restore and switch forms, branch force-deletes and forced or deleting pushes. Plain push stays open because the commit protocol requires it. `scripts/test-git-guard` proves both guards and all three host wiring files and prints the number of assertions it ran; run `--quick` (under a minute) while working and the full suite (about 5 minutes) after any edit to a guard, hook or wiring file. Both guards are wired for Codex in `.codex/hooks.json` and for Grok Build in `.grok/hooks/guards.json`; Codex hook trust must be armed interactively, and Grok needs folder trust (`grok --trust`), before they run there. Both hooks are thin adapters over `scripts/lib/agent_guards` and print a fail-closed deny if it cannot load. How the guard decides, its startup hardening (bytecode only in `~/.cache/operator-os/pycache`) and its known false refusals: [`docs/guard.md`](docs/guard.md). |
+| `.claude/hooks/deny-destructive-git.py` | every shell tool call (in Claude Code, Bash and Monitor) | Denies no-verify commits and pushes, sweep staging (`add -A`, bare-dot adds, `commit -a`), hard resets, forced cleans, worktree-discarding checkout, restore and switch forms, branch force-deletes and forced or deleting pushes. Plain push stays open because the commit protocol requires it. `scripts/test-git-guard` proves both guards and all three host wiring files and prints the number of assertions it ran; run `--quick` while working, and the full suite and `scripts/test-windows-guards` after any edit to a guard, hook or wiring file. Both guards are wired for Codex in `.codex/hooks.json` and for Grok Build in `.grok/hooks/guards.json`; Codex hook trust must be armed interactively, and Grok needs folder trust (`grok --trust`), before they run there. Both hooks are thin adapters over `scripts/lib/agent_guards` and print a fail-closed deny if it cannot load. How the guard decides, its startup hardening (bytecode only in `~/.cache/operator-os/pycache`) and its known false refusals: [`docs/guard.md`](docs/guard.md). |
 | `scripts/artifact-receipt-check` | before an authorized client-facing send, and after it | Validates the approval receipt by itself, then the approval and transition receipts together: schema, exact bytes (SHA-256) and transition consistency. It cannot authenticate the quoted approval or a provider reference, and a clean result authorizes nothing. |
 
 The env guard reads a tool-call envelope. That is a floor, not a fence: nested interpreters and

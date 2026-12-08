@@ -1,8 +1,8 @@
 # The tool-call guard
 
 This file is the one owner of how the guard decides: where it lives, what it refuses, the order its
-two halves run in, when it refuses because it cannot decide, how its entry points start, how to run
-its suite and what it still gets wrong. Other docs point here in a line or two; change the facts
+two halves run in, where they run on each system, when it refuses because it cannot decide, how
+its entry points start, how to run its suites and what it still gets wrong. Other docs point here in a line or two; change the facts
 here, not there.
 
 The guard screens an agent's tool call before the host runs it. It has two jobs:
@@ -24,10 +24,10 @@ The guard screens an agent's tool call before the host runs it. It has two jobs:
 
 | Piece | Path | What it is |
 |---|---|---|
-| Library | `scripts/lib/agent_guards/` | Every rule and every refusal text. `legacy_git` and `legacy_env` are the earlier checks, `git`, `env` and `common` the command parser, `union` runs the two together and is what the package exports. `mutate_pipeline.py` is the bookkeeping write pipeline for remote hosts. |
+| Library | `scripts/lib/agent_guards/` | Every rule and every refusal text. `bounded` is the one entry: the check and envelope functions the package exports are its own. `union` runs the two halves. `legacy_git` and `legacy_env` are the earlier checks, `git` and `env` the command parser, `common` the envelope helpers both halves share. `mutate_pipeline.py` is the bookkeeping write pipeline for remote hosts. |
 | Hooks | `.claude/hooks/deny-destructive-git.py`, `.claude/hooks/deny-env-access.py` | Thin standard-input adapters over the library, wired as PreToolUse hooks on every local host. |
 | Command line | `scripts/agent-guard` | The same checks for scripts and for hosts without hooks. `scripts/agent-mutate`, `scripts/agent-apply-inbox` and `scripts/agent-git` go through it. |
-| Suite | `scripts/test-git-guard` | Drives the hooks as subprocesses and the library in-process, and holds both to the same verdicts and texts. |
+| Suites | `scripts/test-git-guard`, `scripts/test-windows-guards` | The first drives the hooks as subprocesses and the library in-process, and holds both to the same verdicts and texts. The second proves the worker and the Windows readings. |
 
 There is one library and one set of refusal texts. The hooks and the command line never carry rules
 of their own, so a new rule goes into the library once and every surface gets it.
@@ -39,24 +39,44 @@ Each guarded call goes through these steps, in order.
 1. **Read the envelope.** Claude Code and Codex send snake_case (`tool_name`, `tool_input`) with
    shell calls as `Bash`; Grok Build sends camelCase (`toolName`, `toolInput`) with shell calls as
    `run_terminal_command`. Every rule is judged alike on all three once the envelope is normalized.
-   Hook input must be valid JSON in UTF-8 (a leading byte-order mark is allowed). An envelope that
-   is not an object, has no tool input, or carries a command that is not a string is malformed.
+   Hook input must be strict UTF-8 JSON; one leading byte-order mark is dropped, because a Windows
+   PowerShell pipe can add one. An envelope that is not an object, or that has no tool input, is
+   refused by both hooks. So is a git command that is neither a string nor a list of strings.
 2. **Check the size.** A command over 262,144 characters is refused as too large to check in time,
    with a reason that says to split it.
-3. **The earlier checks run first.** These are the template's original text-matching rules, kept
-   word for word. When they refuse, their refusal is the answer and its text is unchanged, so notes
-   and bot handling written against those texts stay true.
+3. **The earlier checks run first.** These are the released text-matching checks, kept word for
+   word, with their Windows readings. On Windows the env check also reads Git Bash drive paths
+   (`/c/...`, any drive letter in either case) and Cygwin drive spellings, first as POSIX paths from
+   the Git Bash root and then as drive paths. It resolves a protected file's 8.3 short name to its
+   long name, wherever the short-looking name sits inside a shell word, and fails closed on more
+   than 64 distinct short-looking names. It also reads a command that holds a backslash with the
+   backslash as a literal separator, scans both readings of `~` (the `HOME` variable and Python's
+   home lookup), and resolves drive-anchored globs like absolute ones. These readings only add
+   refusals. When the earlier checks refuse, their refusal is the answer and its text is unchanged,
+   so notes and bot handling written against those texts stay true.
 4. **The command parser runs second**, and only when the earlier checks allow. It reads the
    command as a shell would: pipes, groups, command substitutions, variables, heredocs, redirects,
    quoting, git's global options and each subcommand's own options, and pathspecs read from files.
    It closes the misses of text matching, the same destructive command written another way. It can
    only add refusals; it never turns a refusal of the earlier checks into an allow.
-5. **One deadline covers both halves.** Seven seconds from the start of the check, inside the
-   10-second hook timeout every host is wired with. The parser gets only the time the earlier
-   checks left. A caller's own timer is restored afterwards.
+5. **One deadline covers both halves.** Seven seconds, inside the 10-second hook timeout every host
+   is wired with.
 
-Where there is no alarm signal (native Windows), the parser runs in an isolated child process that
-is killed at the deadline. A child that fails or answers in a malformed way refuses.
+### Where it runs
+
+Every guarded call enters through `bounded`, from the hooks, from `scripts/agent-guard` and from
+any caller of the package's exported functions.
+
+- **Where there is an alarm signal** (Linux, macOS), the union runs in the calling process under
+  its 7-second deadline. The parser gets only the time the earlier checks left, and a caller's own
+  timer is restored afterwards.
+- **Where there is none** (native Windows), a stuck check cannot be interrupted in process, so the
+  union runs in a worker: a fresh Python interpreter started in isolated mode, killed at 7 seconds.
+  The parent does not load the parser there. With each call the parent hands the worker a fresh
+  random secret on standard input and accepts only a well-formed answer that carries it back. A
+  timeout, a worker that fails, or any other answer, a bare `null` included, refuses. Inside the
+  worker the earlier checks still decide first and the size check still holds. The worker only
+  evaluates the call; it never runs the command.
 
 ### When it cannot decide, it refuses
 
@@ -67,13 +87,15 @@ text and a reason a person can act on:
 - the deadline passed;
 - an internal error in either half, including a rule of the earlier checks that crashes (it used to
   let the command pass);
-- a malformed tool envelope;
-- hook input that is not valid JSON in UTF-8;
+- a malformed tool envelope, an envelope without a tool input included;
+- hook input that is not strict UTF-8 JSON;
+- on Windows, a worker that times out, fails or answers without this call's secret, and a command
+  with more than 64 distinct short-looking names;
 - a guard that cannot load: the hook refuses every guarded call, and a command-line entry point
   says so in one line and refuses.
 
-The fail-closed texts say that no denied command or protected path was matched, so a refusal of
-this kind is never mistaken for a detection.
+These texts, all but the git check's refusal of a non-object envelope, say that no denied command
+or protected path was matched, so a refusal of this kind is never mistaken for a detection.
 
 The hooks always print their decision as JSON on standard output and exit 0. A hook that exits
 without JSON fails open on Claude Code and Grok Build, which is why every failure path above prints
@@ -100,7 +122,9 @@ Five entry points load the guard: both hooks, `scripts/agent-guard`, `scripts/ag
   planted beside it is ignored;
 - keeps bytecode only in a private cache, `~/.cache/operator-os/pycache` (under `$XDG_CACHE_HOME`
   when that is set and absolute), created with mode 0700, so no bytecode is written beside the
-  code. A link at that path turns caching off rather than following it.
+  code. A link at that path turns caching off rather than following it. On Windows the cache is
+  off, because POSIX ownership bits cannot prove a folder private there, and the worker writes no
+  bytecode either.
 
 ## The command line
 
@@ -128,27 +152,42 @@ call. Codex arms its hooks only after interactive hook trust, per content hash o
 `.codex/hooks.json` (see `.codex/README.md`); Grok Build only after folder trust (see
 `.grok/README.md`).
 
-## The suite
+## The suites
 
 ```bash
 ./scripts/test-git-guard --quick
 ./scripts/test-git-guard
+./scripts/test-windows-guards
 ```
 
-- `--quick` touches every surface and every family of cases at least once and takes under a
-  minute. Run it while you work.
-- With no option it runs the full suite, about 5 minutes: the earlier checks, the parser's own
-  refusals case by case, behavioral cases against a real git binary, the add-only property (no
-  input the earlier checks refuse is allowed), the fail-closed, size, deadline and timing cases,
-  the startup hardening, and the three wiring files. Run it before you open a pull request that
-  touches the guard.
+On Windows, start each through Python: `python scripts/test-git-guard --quick`,
+`python scripts/test-git-guard` and `python scripts/test-windows-guards`.
 
-Its last line gives the number of assertions it ran. That printed number is the count; no doc
-restates it.
+- `scripts/test-git-guard --quick` touches every surface and every family of cases at least once.
+  Run it while you work.
+- `scripts/test-git-guard` with no option runs the full suite, which takes minutes: the earlier
+  checks, the parser's own refusals case by case, behavioral cases against a real git binary, the
+  add-only property (no input the earlier checks refuse is allowed), the fail-closed, size,
+  deadline and timing cases, the startup hardening, and the three wiring files. Run it before you
+  open a pull request that touches the guard.
+- `scripts/test-windows-guards` proves the worker: the same verdict as an in-process call, a
+  refusal for a stuck, failed or malformed worker or an answer without the call's secret, and no
+  worker where the alarm signal exists. It also covers hook input behind a byte-order mark and the
+  Windows form of every Codex hook. On Windows only, it boots both hooks natively and checks the
+  backslash, drive-letter, Git Bash and short-name spellings of a protected path.
 
-CI runs the quick tier on every push and pull request. A separate workflow runs the full suite
-whenever a change touches the guard library, the hooks, the entry points, the wiring files or the
-suite itself.
+`scripts/test-git-guard` prints the number of assertions it ran on its last line. That printed
+number is the count; no doc restates it. A family that needs something Windows lacks (named pipes,
+the alarm signal, POSIX ownership bits, symbolic links without the privilege) is skipped there, and
+the suite prints each skipped family with its reason.
+
+Native Windows is a tested platform for the guard. CI runs:
+
+- on every push and pull request to `main`, in both jobs of `ci.yml` (`checks` on Linux and
+  `windows` on Windows): `scripts/test-git-guard --quick` and `scripts/test-windows-guards`;
+- on a push or pull request to `main` that changes the guard library, the hooks, the entry points,
+  the wiring files or either suite, in `guard-suite.yml` on Linux and on Windows: the full
+  `scripts/test-git-guard` and `scripts/test-windows-guards`.
 
 The suite proves script behavior and file-level wiring, not that a host invokes the hooks. Only an
 interactive Codex session with armed hook trust, or `grok inspect` in a trusted folder, confirms
@@ -164,23 +203,38 @@ that.
   to follow is refused as well; put the work in a script file and run that.
 - From the parser: some cases such as aliases, dry runs, `--no-ignore-removal`, heredoc delimiters
   with spaces, and `printf` escapes.
+- On Windows: a protected file's short alias inside a quoted string is refused like its literal
+  name, more than 64 distinct short-looking names are refused, and a `cd` to another drive followed
+  by a pattern with `..` can be refused with the reason `[internal error, failing closed]`.
 
 **It does not resolve everything.** Aliases defined outside the command, paths held in variables,
 and an apply whose inputs it cannot trace are not resolved. A bot's git
-configuration set through environment variables is not seen by the check.
+configuration set through environment variables is not seen by the check. Names assembled at run
+time can pass on any platform, and on every platform a wildcard attached to a redirection or
+inside a quoted command string can stay part of one word, so the guard can miss the file the shell
+selects for a redirected input.
+
+**It reads shell syntax only.** PowerShell and cmd syntax is not parsed. PowerShell and cmd path
+forms, including extended-length paths and administrative shares, can pass. Git Bash mount points
+other than drive letters, and wildcard matches against 8.3 names, are outside its coverage. On
+Windows the earlier checks judge a relative name from the repository root, even when the tool's
+working folder is elsewhere.
 
 **It is a floor, not a fence.** It reads a tool-call envelope. A nested interpreter or external
 state can build a path or a command without placing a detectable spelling in that envelope. Use filesystem-level permissions where your host
 offers them (Codex has a per-path filesystem profile, Claude Code has `permissions.deny`), keep a
 branch rule on your remote, and read what your agent is about to run. Anything that truly needs a
 denied command is operator work in a real terminal, not through the agent's `!` prefix, which goes
-through the guard too.
+through the guard too. A party that controls the hook process's environment or Python path can
+defeat the guard; the worker's secret stops a replaced interpreter from answering for it, not that.
 
-**Native Windows is untested.** The deadline's fallback keeps the guard from hanging or refusing
-everything where there is no alarm signal, and that is all this template claims there. Use WSL.
+**What is not verified on Windows.** That Codex and Grok Build actually run the guard hooks there,
+and Python older than 3.13 there. The host hooks start the guards with `python3` alone, so
+`python3` must be a real Python 3.9 or newer, not the Microsoft Store alias; `scripts/repo-doctor`
+prints a soft `guard-python3` line when it cannot confirm that.
 
 ## Changing the guard
 
-Follow `CONTRIBUTING.md`: a change to the library, a hook or a wiring file runs
-`scripts/test-git-guard` and adds a case for the shape it changed. A new refusal goes into the
+Follow `CONTRIBUTING.md`: a change to the library, a hook or a wiring file runs the full
+`scripts/test-git-guard` and `scripts/test-windows-guards` and adds a case for the shape it changed. A new refusal goes into the
 library; an expected verdict in the suite never moves from deny to allow.

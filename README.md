@@ -116,8 +116,9 @@ with one job, and each complains out loud rather than passing quietly.
   `scripts/lib/agent_guards` (also a CLI, `scripts/agent-guard`). The earlier text checks decide
   first, a command parser can only add denials, and the guard refuses whenever it cannot decide or
   load. `scripts/test-git-guard` proves both guards and all three host wiring files (`--quick` for
-  the fast tier) and prints the number of assertions it ran. How the guard decides and what it still
-  gets wrong: [`docs/guard.md`](docs/guard.md).
+  the fast tier) and prints the number of assertions it ran; `scripts/test-windows-guards` proves
+  the guard's Windows worker and spellings. Both run in CI on Linux and on Windows. How the guard
+  decides and what it still gets wrong: [`docs/guard.md`](docs/guard.md).
 - `scripts/artifact-receipt-check` validates the approval and transition receipts that bind a
   client-facing send to the exact bytes the operator approved. A clean receipt proves consistency,
   never authority.

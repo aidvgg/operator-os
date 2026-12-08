@@ -41,7 +41,8 @@ One library: `scripts/lib/agent_guards/` (the write pipeline is `mutate_pipeline
 - Doctor: `scripts/repo-doctor --staged` before commit, and the pre-push range scan via `.githooks` when `core.hooksPath=.githooks`.
 - A failed mutate restores the snapshotted files and unstages them. It never runs `reset --hard`.
 
-Fixtures: `scripts/test-git-guard` (library and hook parity), `scripts/test-agent-mutate` (env
+Fixtures: `scripts/test-git-guard` (library and hook parity), `scripts/test-windows-guards` (the
+worker and the Windows readings), `scripts/test-agent-mutate` (env
 deny, dirty tree, doctor HARD restore, licensed commit, TTY inbox, hash bind) and
 `scripts/test-agent-git` (the bots' git wrapper refuses what the guard denies and passes the rest
 through).

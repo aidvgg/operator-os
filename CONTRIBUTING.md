@@ -12,8 +12,9 @@ Before you open a pull request:
 2. If you touched a guard (`.claude/hooks/*.py`, the guard library `scripts/lib/agent_guards/`, a
    guard entry point or a hook wiring file), run the full `scripts/test-git-guard` and add a fixture
    for the shape you changed; also run `scripts/test-windows-guards`, which proves the time-budget
-   worker on every platform and the native cases on Windows. A deny expectation never moves to
-   allow. How the guard decides: `docs/guard.md`.
+   worker on every platform and the native cases on Windows. On Windows, start both through
+   Python (`python scripts/test-git-guard`). A deny expectation never moves to allow. How the
+   guard decides, and when CI runs each suite on each system: `docs/guard.md`.
 3. If you touched routing or a `SKILL.md`, run `scripts/sync-agent-adapters --write` and commit the
    regenerated views with the change. Never hand-edit a generated view.
 4. Keep one owner per state fact. A number, path or rule lives in one file; other files point at

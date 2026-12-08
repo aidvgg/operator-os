@@ -183,7 +183,9 @@ near-miss behind it does not belong in this section.
   git processes one check may start (one per surface had run past the doctor's time budget); the
   doctor's soft `guard-python3` line, because the host hooks start the guards with `python3` alone
   and a Windows machine may have only the Microsoft Store alias. The `windows` job in
-  `.github/workflows/ci.yml` runs those suites, the doctor, the adapter check, the line budget tests
-  and a `scripts/read-context` smoke on pushes and pull requests to `main`. Its scope is the
+  `.github/workflows/ci.yml` runs those suites (the guard suite's quick tier), the doctor, the
+  adapter check, the line budget tests and a `scripts/read-context` smoke on pushes and pull
+  requests to `main`; `.github/workflows/guard-suite.yml` runs the full guard suite on Windows and
+  on Linux when a change touches the guard. Its scope is the
   operator path. The listed developer suites run on Linux. macOS has no CI job, and actual host
   execution of the Windows hooks needs separate verification.
