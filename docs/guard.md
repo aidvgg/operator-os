@@ -58,7 +58,12 @@ Each guarded call goes through these steps, in order.
    command as a shell would: pipes, groups, command substitutions, variables, heredocs, redirects,
    quoting, git's global options and each subcommand's own options, and pathspecs read from files.
    It closes the misses of text matching, the same destructive command written another way. It can
-   only add refusals; it never turns a refusal of the earlier checks into an allow.
+   only add refusals; it never turns a refusal of the earlier checks into an allow. On Windows the
+   git check also reads each Windows path word a second time, as that system reads it (a drive
+   path with backslashes, and Git Bash's `/c/...` spelling as a drive path), and resolves rooted
+   and drive pathspecs and `~` from `HOME` as Git Bash does. The env check follows symbolic links
+   there too, by drive and with 8.3 short names expanded, so a read of a protected file through a
+   link is refused on Windows as on Linux. These readings only add refusals.
 5. **One deadline covers both halves.** Seven seconds, inside the 10-second hook timeout every host
    is wired with.
 
@@ -72,7 +77,8 @@ any caller of the package's exported functions.
   timer is restored afterwards.
 - **Where there is none** (native Windows), a stuck check cannot be interrupted in process, so the
   union runs in a worker: a fresh Python interpreter started in isolated mode, killed at 7 seconds.
-  The parent does not load the parser there. With each call the parent hands the worker a fresh
+  The worker loads the guard package by its path, as the entry points do, so a module planted
+  beside the library does not run inside it. The parent does not load the parser there. With each call the parent hands the worker a fresh
   random secret on standard input and accepts only a well-formed answer that carries it back. A
   timeout, a worker that fails, or any other answer, a bare `null` included, refuses. Inside the
   worker the earlier checks still decide first and the size check still holds. The worker only
@@ -177,17 +183,26 @@ On Windows, start each through Python: `python scripts/test-git-guard --quick`,
   backslash, drive-letter, Git Bash and short-name spellings of a protected path.
 
 `scripts/test-git-guard` prints the number of assertions it ran on its last line. That printed
-number is the count; no doc restates it. A family that needs something Windows lacks (named pipes,
-the alarm signal, POSIX ownership bits, symbolic links without the privilege) is skipped there, and
-the suite prints each skipped family with its reason.
+number is the count; no doc restates it. A family or case that needs a capability the system lacks
+is skipped, never failed: no alarm signal, no named pipes, a git that cannot open `/dev/stdin` or
+the `/dev/fd` path of `<(...)`, or a user who may not create symbolic links. At its end the suite
+prints `skipped on this system:` with the number skipped, then one line per reason naming what it
+skipped. A Windows user who may create links, as on GitHub's hosted runner, runs the link families
+too.
+
+Approximate run times: the quick tier about 40 seconds on Linux and 2 to 4 minutes on Windows, the
+full suite about 5 to 7 minutes on Linux and 30 to 40 minutes on Windows, where each guarded call
+starts a worker.
 
 Native Windows is a tested platform for the guard. CI runs:
 
-- on every push and pull request to `main`, in both jobs of `ci.yml` (`checks` on Linux and
-  `windows` on Windows): `scripts/test-git-guard --quick` and `scripts/test-windows-guards`;
-- on a push or pull request to `main` that changes the guard library, the hooks, the entry points,
-  the wiring files or either suite, in `guard-suite.yml` on Linux and on Windows: the full
-  `scripts/test-git-guard` and `scripts/test-windows-guards`.
+- on every push to `main` and every pull request to `main`, in both jobs of `ci.yml` (`checks` on
+  Linux and `windows` on Windows): `scripts/test-git-guard --quick` and
+  `scripts/test-windows-guards`;
+- on a push to `main` or a pull request to `main` that changes the guard library, the hooks, the
+  entry points, the wiring files or either suite, in both jobs of `guard-suite.yml`
+  (`full-guard-suite` on Linux and `full-guard-suite-windows` on Windows): the full
+  `scripts/test-git-guard`, then `scripts/test-windows-guards`.
 
 The suite proves script behavior and file-level wiring, not that a host invokes the hooks. Only an
 interactive Codex session with armed hook trust, or `grok inspect` in a trusted folder, confirms
@@ -229,7 +244,8 @@ through the guard too. A party that controls the hook process's environment or P
 defeat the guard; the worker's secret stops a replaced interpreter from answering for it, not that.
 
 **What is not verified on Windows.** That Codex and Grok Build actually run the guard hooks there,
-and Python older than 3.13 there. The host hooks start the guards with `python3` alone, so
+and Python older than 3.13 there. On a Windows machine whose user may not create symbolic links,
+the link families skip locally; CI's hosted runner runs them. The host hooks start the guards with `python3` alone, so
 `python3` must be a real Python 3.9 or newer, not the Microsoft Store alias; `scripts/repo-doctor`
 prints a soft `guard-python3` line when it cannot confirm that.
 

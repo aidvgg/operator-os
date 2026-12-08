@@ -21,8 +21,13 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   the refusal of a non-object envelope, each with its released text. Where there is no alarm
   signal the whole union runs in 2.4.0's worker: a fresh secret per call, only a well-formed answer
   that carries it accepted, and a timeout, a failed worker or any other answer refuses. The parent
-  does not load the parser there. 2.4.0's stated Windows limits still hold: PowerShell and cmd
-  syntax is not parsed.
+  does not load the parser there, and the worker loads the guard package by its path, so a module
+  planted beside the library does not run inside it. 2.4.0's stated Windows limits still hold:
+  PowerShell and cmd syntax is not parsed.
+- On Windows the parser adds its own readings: the git check reads Windows path words a second time
+  as that system reads them and resolves rooted and drive pathspecs and `~` from `HOME`, and the
+  env check follows symbolic links by drive and with 8.3 short names expanded, so a read of a
+  protected file through a link is refused there as on Linux.
 - The git hook now also refuses an envelope with no tool input, an empty object `{}` included, as
   the env hook already did.
 - The two hooks, `scripts/agent-guard`, `scripts/agent-mutate` and `scripts/agent-apply-inbox`
@@ -36,12 +41,14 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   after the surface name; surfaces and exit codes are unchanged. `scripts/agent-git` passes the
   bots' working folder.
 - `scripts/test-git-guard` gains a `--quick` tier, which both CI jobs, `checks` on Linux and
-  `windows` on Windows, run on every push and pull request beside `scripts/test-windows-guards`. A
-  new workflow, `guard-suite.yml`, runs the full suite and `scripts/test-windows-guards` on Linux
-  and on Windows when a change touches the guard library, the hooks, the entry points, the wiring
-  files or either suite. A family that needs something Windows lacks is skipped there with its
-  reason printed. The suite prints the number of assertions it ran, and the docs no longer restate
-  it.
+  `windows` on Windows, run on every push to `main` and every pull request to `main`, beside
+  `scripts/test-windows-guards`. A new workflow, `guard-suite.yml`, has two jobs,
+  `full-guard-suite` on Linux and `full-guard-suite-windows` on Windows, each running the full
+  suite and then `scripts/test-windows-guards` when a change touches the guard library, the hooks,
+  the entry points, the wiring files or either suite. A family or case that needs a capability the
+  system lacks (an alarm signal, named pipes, a git that opens `/dev/stdin`, the right to create
+  symbolic links) is skipped, and the suite prints how many it skipped and why. The suite prints
+  the number of assertions it ran, and the docs no longer restate it.
 - `scripts/test-windows-guards` expects the git hook to refuse an empty object `{}`, where 2.4.0
   allowed it.
 - `.codex/hooks.json` and `.grok/hooks/guards.json` are unchanged, so Codex hook trust needs no
