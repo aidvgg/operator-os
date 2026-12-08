@@ -107,6 +107,7 @@ NO_SYMLINK = "this user may not create symbolic links"
 # runners is the WSL launcher, not the Git Bash the fixtures' shell commands are written for.
 BASH = shutil.which("bash") or "bash"
 NO_DEV_PATHS ="this system's git cannot open /dev/stdin or the /dev/fd path of <(...)"
+NO_DELETED_CWD = "this Python cannot start from a deleted working folder"
 SKIPS = {}
 
 
@@ -115,7 +116,7 @@ def skip(what, reason):
     SKIPS.setdefault(reason, []).append(what)
 
 
-# Set where links must be made (the hosted Windows jobs of guard-suite.yml): there a family
+# Set where links must be made (the hosted Windows jobs of both workflows): there a family
 # skipped for want of the link privilege fails, so a runner that loses it turns the job red.
 REQUIRE_LINKS = os.environ.get("GUARD_SUITE_REQUIRE_LINKS") == "1"
 
@@ -123,9 +124,11 @@ REQUIRE_LINKS = os.environ.get("GUARD_SUITE_REQUIRE_LINKS") == "1"
 def skip_failures():
     """A skip is a failure where nothing should be skipped: on a system with the alarm signal,
     named pipes and links every family runs, and with REQUIRE_LINKS no link family may skip.
-    One assertion."""
+    The one exception is a Python that cannot start at all from a deleted working folder:
+    there no hook can answer, and the skip is printed with its reason. One assertion."""
     tick()
-    skipped = sorted(item for items in SKIPS.values() for item in items)
+    skipped = sorted(item for reason, items in SKIPS.items() if reason != NO_DELETED_CWD
+                     for item in items)
     if CAN_ALARM and CAN_FIFO and CAN_SYMLINK and skipped:
         return ["skips: this system has the alarm signal, named pipes and links, yet skipped: %s"
                 % "; ".join(skipped)]
@@ -544,13 +547,20 @@ REASON_CHECKS = [
      "git commit -F - <<'EOF'\nfix the row's status\nEOF", False, None),
 ]
 
-# The rows the suite held at release 2.4.0: each list as written above, before the corpus
-# below extends it. Both tiers run them whole, they pin the old checks' own verdicts, and an
-# allow row among them is never converted to a deny expectation.
-RELEASE = dict((name, tuple(globals()[name])) for name in (
-    "GIT_DENY", "GIT_ALLOW", "GIT_DENY_CALLS", "GIT_ALLOW_CALLS", "ENV_DENY", "ENV_ALLOW",
-    "ENV_DENY_CALLS", "ENV_ALLOW_CALLS", "MALFORMED_ENV_DENY", "MALFORMED_GIT_DENY",
-    "REASON_CHECKS"))
+# The rows the suite held at release 2.4.0: the first rows of each list, by count, pinned by
+# a digest of their content (release_digest) so that no row added later, here or below, can
+# become one or displace one. Both tiers run them whole, they pin the old checks' own
+# verdicts, and an allow row among them is never converted to a deny expectation.
+RELEASE_PINS = {
+    "GIT_DENY": (41, "f483d999d4ec999a"), "GIT_ALLOW": (27, "f84fcc7b645cb443"),
+    "GIT_DENY_CALLS": (7, "5190bd1650455ab7"), "GIT_ALLOW_CALLS": (6, "cb890b5787567e9e"),
+    "ENV_DENY": (46, "d1e904e9596ed1b2"), "ENV_ALLOW": (14, "33c5f4af4eed3ba4"),
+    "ENV_DENY_CALLS": (19, "8d10ec7aa07784ed"), "ENV_ALLOW_CALLS": (15, "94f84133c3b24981"),
+    "MALFORMED_ENV_DENY": (10, "8c055098e23d25d7"), "MALFORMED_GIT_DENY": (1, "4302571af0cafd83"),
+    "REASON_CHECKS": (4, "50045d13a1723086"),
+}
+RELEASE = dict((name, tuple(globals()[name][:count]))
+               for name, (count, _digest) in RELEASE_PINS.items())
 
 
 def release_then_spread(name, rows, keep):
@@ -637,6 +647,27 @@ def conversion_pin(hook, payload):
     form["tool_name"] = "" if tool in (None, "Bash", "Monitor") else tool
     text = os.path.basename(hook) + " " + json.dumps(pinned_form(form), sort_keys=True)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16], text
+
+
+def release_digest(rows):
+    """Digest of release rows in pinned form, the two rows that spell this checkout another
+    way (from the fixture home, and upper-cased) named too, so it is the same on any machine."""
+    import hashlib
+    others = ((ROOT_GLOB_FROM_HOME, "<root-from-home>/.e*"),
+              (os.path.join(os.path.dirname(ROOT), os.path.basename(ROOT).upper()), "<root-upper>"))
+
+    def form(value):
+        if isinstance(value, str):
+            for spelling, name in others:
+                value = value.replace(spelling, name)
+            return pinned_form(value)
+        if isinstance(value, list):
+            return [form(item) for item in value]
+        if isinstance(value, dict):
+            return dict((form(key), form(item)) for key, item in value.items())
+        return value
+    text = json.dumps(form(json.loads(json.dumps(list(rows)))), sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 # Every allow expectation the old checks deny, by its conversion_pin digest: these rows are
@@ -3163,8 +3194,7 @@ def check_entry_boot(failures):
                                       timeout=60, env=boot_env(home, {"PYTHONPATH": path}))
             if start(sys.executable, "-c", "pass").returncode != 0:
                 skip("check_entry_boot: %s from a deleted working folder with PYTHONPATH=%r"
-                     % (os.path.basename(hook), path),
-                     "this Python cannot start from a deleted working folder")
+                     % (os.path.basename(hook), path), NO_DELETED_CWD)
                 continue
             proc = start(sys.executable, hook)
             try:
@@ -4423,7 +4453,14 @@ def check_lists(failures):
 def check_release_rows_old_half(failures):
     """The old checks alone refuse every deny row and allow every allow row of the release
     lists, the cross-guard allows included, and give each release reason row its kind of
-    reason. One assertion per row."""
+    reason. One assertion per row, after one per list that its release rows are still the
+    pinned ones."""
+    for name, (count, digest) in sorted(RELEASE_PINS.items()):
+        tick()
+        found = release_digest(RELEASE[name])
+        if len(RELEASE[name]) != count or found != digest:
+            failures.append("release rows: the first %d rows of %s are not the release rows "
+                            "(digest %s, pinned %s)" % (count, name, found, digest))
     for hook, kind, other in ((GIT_HOOK, "GIT", ENV_HOOK), (ENV_HOOK, "ENV", GIT_HOOK)):
         rows = [(hook, command, {"tool_input": {"command": command}}, denied)
                 for name, denied in ((kind + "_DENY", True), (kind + "_ALLOW", False))
