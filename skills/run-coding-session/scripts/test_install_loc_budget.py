@@ -21,14 +21,17 @@ CHECKER = Path(__file__).with_name("loc_budget.py")
 class InstallLocBudgetTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
-        self.home = Path(self.temporary.name) / "home"
+        # The installer names its own files by their resolved path; a short-name or linked temporary
+        # folder must read the same here, so fixture, expectation and installer share one spelling.
+        self.root = Path(self.temporary.name).resolve()
+        self.home = self.root / "home"
         (self.home / ".claude").mkdir(parents=True)
         (self.home / ".codex").mkdir()
-        self.record = Path(self.temporary.name) / "repo" / "knowledge" / "ops" / "loc-budget.json"
+        self.record = self.root / "repo" / "knowledge" / "ops" / "loc-budget.json"
         self.env = {
             **os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home),
             "CODEX_HOME": str(self.home / ".codex"), "LOC_BUDGET_RECORD": str(self.record),
-            "LOC_BUDGET_STATE": str(Path(self.temporary.name) / "state"), "PYTHONDONTWRITEBYTECODE": "1",
+            "LOC_BUDGET_STATE": str(self.root / "state"), "PYTHONDONTWRITEBYTECODE": "1",
         }
 
     def tearDown(self) -> None:
@@ -205,7 +208,7 @@ class InstallLocBudgetTests(unittest.TestCase):
         return subprocess.run(args, input=stdin, capture_output=True, text=True, encoding="utf-8", env=env)
 
     def test_printed_approval_runs_in_an_apostrophe_checkout(self) -> None:
-        installer = self.copy_installer(Path(self.temporary.name) / "operator's copy")
+        installer = self.copy_installer(self.root / "operator's copy")
         for shell in (("bash", "powershell") if os.name == "nt" else ("bash",)):
             with self.subTest(shell=shell):
                 self.record.unlink(missing_ok=True)
@@ -217,7 +220,7 @@ class InstallLocBudgetTests(unittest.TestCase):
                 self.assertEqual(json.loads(self.record.read_bytes())["budget"], 17)
 
     def test_legacy_hook_is_checked_and_migrated_in_place(self) -> None:
-        installer = self.copy_installer(Path(self.temporary.name) / "operator copy")
+        installer = self.copy_installer(self.root / "operator copy")
         self.decide("approved")
         cli = ["python3", str(installer)]
         subprocess.run(cli, capture_output=True, check=True, env=self.env)
@@ -252,7 +255,7 @@ class InstallLocBudgetTests(unittest.TestCase):
         self.assertIn("already wired everywhere", check.stdout)
 
     def test_apostrophe_checkout_installs_one_runnable_hook_per_event(self) -> None:
-        installer = self.copy_installer(Path(self.temporary.name) / "operator's copy")
+        installer = self.copy_installer(self.root / "operator's copy")
         self.decide("approved")
         for number in range(3):
             result = subprocess.run(["python3", str(installer), "--ensure"], capture_output=True,
@@ -281,7 +284,7 @@ class InstallLocBudgetTests(unittest.TestCase):
                         self.assertTrue((Path(self.env["LOC_BUDGET_STATE"]) / (session + ".json")).is_file())
 
     def test_rule_pointer_is_a_sentence_when_the_path_holds_a_space(self) -> None:
-        root = Path(self.temporary.name).resolve()
+        root = self.root
         self.decide("approved")
         for base, form in ((root / "my repo", "Before any coding task, read {} and follow it."), (root / "plain", "@{}")):
             installer = self.copy_installer(base)
@@ -311,7 +314,7 @@ class InstallLocBudgetTests(unittest.TestCase):
         self.assertEqual(json.loads(settings.read_bytes().decode("utf-8"))["statusLine"], "Δ → é")
 
     def test_rule_pointers_preserve_existing_bytes_and_line_endings(self) -> None:
-        installer = self.copy_installer(Path(self.temporary.name) / "spaced copy")
+        installer = self.copy_installer(self.root / "spaced copy")
         rule = installer.parent.parent / "references" / "delta-loc-budget.md"
         sentence = f"Before any coding task, read {rule} and follow it.".encode()
         self.decide("approved")
@@ -610,7 +613,7 @@ class InstallLocBudgetTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b'{"model": "x"}\n')
 
     def test_a_linked_hook_file_is_written_where_it_lives(self) -> None:
-        real = Path(self.temporary.name) / "dotfiles" / "settings.json"
+        real = self.root / "dotfiles" / "settings.json"
         real.parent.mkdir()
         real.write_bytes(b'{"model": "x"}\n')
         link = self.home / ".claude" / "settings.json"
@@ -624,7 +627,7 @@ class InstallLocBudgetTests(unittest.TestCase):
         self.assertIn("hooks", json.loads(real.read_text(encoding="utf-8")))
 
     def test_a_programming_error_is_not_reported_as_a_user_file_problem(self) -> None:
-        copy = Path(self.temporary.name) / "copy"
+        copy = self.root / "copy"
         copy.mkdir()
         for name in ("install_loc_budget.py", "loc_budget.py", "observe_repo.py"):
             shutil.copy(SCRIPT.with_name(name), copy / name)
