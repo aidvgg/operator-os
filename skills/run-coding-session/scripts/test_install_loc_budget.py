@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -16,6 +17,35 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("install_loc_budget.py")
 CHECKER = Path(__file__).with_name("loc_budget.py")
+PROBE = "posix shell works"
+
+
+@functools.lru_cache(maxsize=None)
+def posix_shell() -> tuple[str | None, str]:
+    """(full path of a working POSIX shell or None, what was tried).
+
+    A hook host finds `bash` through PATH, as shutil.which does. A bare name handed to Windows
+    CreateProcess searches System32 first, where a hosted runner keeps the WSL launcher, so the
+    tests start the shell by the full path found here. A `bash` that cannot run a trivial command
+    is passed over for Git for Windows' own copies beside `git`.
+    """
+    name = "bash.exe" if os.name == "nt" else "bash"
+    candidates = [shutil.which("bash")]
+    git = shutil.which("git")
+    for folder in list(Path(git).parents)[:3] if git else []:
+        candidates += [str(folder / "bin" / name), str(folder / "usr" / "bin" / name)]
+    tried = []
+    for candidate in dict.fromkeys(c for c in candidates if c and os.path.isfile(c)):
+        try:
+            result = subprocess.run([candidate, "--noprofile", "--norc", "-c", f"printf %s '{PROBE}'"],
+                                    capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            tried.append(f"{candidate} did not start ({error.__class__.__name__})")
+            continue
+        if result.returncode == 0 and result.stdout == PROBE.encode():
+            return candidate, ""
+        tried.append(f"{candidate} is not a working POSIX shell (exit {result.returncode})")
+    return None, "; ".join(tried) or "no bash on PATH or beside git"
 
 
 class InstallLocBudgetTests(unittest.TestCase):
@@ -174,15 +204,16 @@ class InstallLocBudgetTests(unittest.TestCase):
         for name, host in (("settings.json", "claude"), ("hooks.json", "codex")):
             folder = self.home / (".claude" if host == "claude" else ".codex")
             data = json.loads((folder / name).read_text(encoding="utf-8"))
-            for groups in data["hooks"].values():
+            for event, groups in data["hooks"].items():
                 command = groups[0]["hooks"][0]["command"]
                 if "'" in str(CHECKER.resolve()):
                     interpreter, script, action, target = shlex.split(command)
                     self.assertEqual((interpreter, Path(script), action, target), ("python3", CHECKER.resolve(), "hook", host))
                     shell = "powershell" if os.name == "nt" and host == "codex" else "bash"
-                    result = self.shell_command(shell, command, {"session_id": host, "hook_event_name": "SessionStart"})
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertTrue((Path(self.env["LOC_BUDGET_STATE"]) / (host + ".json")).is_file())
+                    with self.subTest(host=host, event=event, shell=shell):  # a missing shell skips only its own run
+                        result = self.shell_command(shell, command, {"session_id": host, "hook_event_name": "SessionStart"})
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertTrue((Path(self.env["LOC_BUDGET_STATE"]) / (host + ".json")).is_file())
                 else:
                     self.assertEqual(shlex.split(command), ["python3", str(CHECKER.resolve()), "hook", host])
                     self.assertTrue(command.startswith(f"python3 '{CHECKER.resolve()}'") or " " not in str(CHECKER), command)
@@ -203,7 +234,10 @@ class InstallLocBudgetTests(unittest.TestCase):
                 command = "$env:BUDGET_TEST_EVENT | " + command
             stdin = command + "\nexit $LASTEXITCODE\n"
         else:
-            args = [shell, "--noprofile", "--norc", "-c", command]
+            path, tried = posix_shell()
+            if path is None:
+                self.skipTest(f"needs a working POSIX shell, and none was found: {tried}")
+            args = [path, "--noprofile", "--norc", "-c", command]
             stdin = json.dumps(event) if event else ""
         return subprocess.run(args, input=stdin, capture_output=True, text=True, encoding="utf-8", env=env)
 
@@ -275,13 +309,51 @@ class InstallLocBudgetTests(unittest.TestCase):
                     self.assertEqual(len(hooks), 1)
                 for shell in (("bash", "powershell") if os.name == "nt" else ("bash",)):
                     session = f"{shell}-{host}"
-                    result = self.shell_command(shell, hooks[0]["command"], {
-                        "session_id": session, "hook_event_name": event, "cwd": str(self.home),
-                    })
-                    with self.subTest(shell=shell, host=host, event=event):
+                    with self.subTest(shell=shell, host=host, event=event):  # a missing shell skips only its own run
+                        result = self.shell_command(shell, hooks[0]["command"], {
+                            "session_id": session, "hook_event_name": event, "cwd": str(self.home),
+                        })
                         self.assertEqual(result.returncode, 0, result.stderr)
                         self.assertEqual(result.stdout, "")
                         self.assertTrue((Path(self.env["LOC_BUDGET_STATE"]) / (session + ".json")).is_file())
+
+    def test_earlier_interpreter_form_in_an_apostrophe_checkout_is_recognised(self) -> None:
+        # An earlier release wrote `python3 '<path>' hook <host>`. In a checkout whose path holds an
+        # apostrophe that quoting differs from today's: never a second entry, and on Windows, where
+        # PowerShell runs the Codex hooks, each one is rewritten to the form a fresh install writes.
+        installer = self.copy_installer(self.root / "operator's copy")
+        checker = installer.with_name("loc_budget.py")
+        cli = ["python3", str(installer)]
+        self.decide("approved")
+        subprocess.run(cli, capture_output=True, check=True, env=self.env)
+        files = {self.home / ".claude" / "settings.json": "claude", self.home / ".codex" / "hooks.json": "codex"}
+        fresh = {path: json.loads(path.read_bytes()) for path in files}
+        for path, host in files.items():
+            earlier = f"python3 {shlex.quote(str(checker))} hook {host}"
+            data = json.loads(path.read_bytes())
+            for groups in data["hooks"].values():
+                self.assertNotEqual(groups[0]["hooks"][0]["command"], earlier)
+                groups[0]["hooks"][0]["command"] = earlier
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        before = self.snapshot()
+        check = subprocess.run([*cli, "--check"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(check.returncode, int(os.name == "nt"), check.stdout)
+        self.assertEqual(self.snapshot(), before)
+        ensure = subprocess.run([*cli, "--ensure"], capture_output=True, text=True, check=True, env=self.env)
+        self.assertEqual(ensure.stdout.count("installed: "), 5 * (os.name == "nt"), ensure.stdout)
+        after = self.snapshot()
+        for path in files:
+            for event, groups in json.loads(path.read_bytes())["hooks"].items():
+                with self.subTest(file=path.name, event=event):
+                    self.assertEqual(len([hook for group in groups for hook in group["hooks"]]), 1)
+            if os.name == "nt":
+                self.assertEqual(json.loads(path.read_bytes()), fresh[path])
+                name = str(path.relative_to(self.home))
+                self.assertEqual(after[name + ".bak-loc-budget"], before[name])
+        if os.name != "nt":
+            self.assertEqual(after, before)
+        check = subprocess.run([*cli, "--check"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(check.returncode, 0, check.stdout)
 
     def test_rule_pointer_is_a_sentence_when_the_path_holds_a_space(self) -> None:
         root = self.root
