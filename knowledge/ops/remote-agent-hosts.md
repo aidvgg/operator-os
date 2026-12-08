@@ -32,12 +32,18 @@ limits: [`docs/rakazo.md`](../../docs/rakazo.md).
 One library: `scripts/lib/agent_guards/` (the write pipeline is `mutate_pipeline.py`).
 
 - PreToolUse adapters: `.claude/hooks/deny-env-access.py` and `.claude/hooks/deny-destructive-git.py`, wired on every local host.
-- Remote CLI: `scripts/agent-guard env --command/--path` and `scripts/agent-guard git --command`.
-- Same deny classes and reason strings on both surfaces. Never fork a second regex set.
+- Remote CLI: `scripts/agent-guard env --command/--path` and `scripts/agent-guard git --command`,
+  with `--cwd` for the folder the command parser judges relative paths from (default: the caller's
+  folder). The earlier env check judges them from `--root` (default: this repository).
+  `scripts/agent-git` passes the folder the bot is working in.
+- Same deny classes and reason strings on both surfaces, because both go through the library's one
+  union of earlier checks and command parser. Never put a rule in an adapter or a second copy of
+  the rules anywhere else. How the union decides: [`docs/guard.md`](../../docs/guard.md).
 - Doctor: `scripts/repo-doctor --staged` before commit, and the pre-push range scan via `.githooks` when `core.hooksPath=.githooks`.
 - A failed mutate restores the snapshotted files and unstages them. It never runs `reset --hard`.
 
-Fixtures: `scripts/test-git-guard` (library and hook parity), `scripts/test-agent-mutate` (env
+Fixtures: `scripts/test-git-guard` (library and hook parity), `scripts/test-windows-guards` (the
+worker and the Windows readings), `scripts/test-agent-mutate` (env
 deny, dirty tree, doctor HARD restore, licensed commit, TTY inbox, hash bind) and
 `scripts/test-agent-git` (the bots' git wrapper refuses what the guard denies and passes the rest
 through).

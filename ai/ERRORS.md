@@ -54,8 +54,8 @@ near-miss behind it does not belong in this section.
   source-shape test there is; and the allow file expires its own entries, so an exception cannot
   outlive the thing it excused. The real control is the **guardrail-fixture suite** specified in
   `knowledge/ops/os-roadmap.md`: known-bad fixtures plus a runner that asserts each check still
-  flags its own fixture. Its first standing member, `scripts/test-git-guard`, now carries 412
-  assertions across both PreToolUse guards and all three host wiring files. Until the repo-doctor
+  flags its own fixture. Its first standing member, `scripts/test-git-guard`, covers both
+  PreToolUse guards and all three host wiring files and prints the number of assertions it ran. Until the repo-doctor
   manifest exists, the remaining checks are still trusted rather than tested, and single-sourcing
   each fact a check guards, per `CLAUDE.md`, is what keeps the gap from growing.
   The shape has a second face worth naming, because it is not a check at all. `ai/AGENT_ROUTES.json`
@@ -65,6 +65,22 @@ near-miss behind it does not belong in this section.
   session into the daily-log skill routes a different agent into a generic intake instead, and
   nothing in the tree objects. Green run, guardrail off, wearing a discovery surface rather than a
   scanner.
+- **Spelling drift past a text-matching guard: the same command written another way.** The two
+  PreToolUse guards began as patterns over the raw command string, and their own documentation said
+  what that costs: an alias or an unusual spelling walks past them, and the bots' git wrapper in
+  the Rakazo add-on listed the same gap among its limits, because it hands every bot command to the
+  same check. A destructive git command or a read of a key file reached through a command
+  substitution, a variable, odd quoting, a redirect, a pathspec read from a file or a git option
+  spelled unusually matches no pattern and runs, and the run stays green. It is the guardrail-rot
+  shape above in a different coat: the check fires on the spellings its author thought of and is
+  silent on the rest. Control: the guard library is a union (`docs/guard.md`). The earlier text
+  checks still decide first with their texts unchanged, a command parser that reads the command as
+  a shell would runs second and can only add refusals, and anything the guard cannot decide within
+  its deadline is refused. `scripts/test-git-guard` pins the parser's refusals case by case and
+  checks over every input it holds that the union never allows what the earlier checks refuse.
+  Stated limit: the parser does not resolve aliases defined outside the command, paths held in
+  variables, or an apply whose inputs it cannot trace, and both halves keep known false refusals;
+  the guard is a floor, not a fence.
 - **Clock blindness: a deadline that exists only as prose.** `scripts/horizon` reads structured
   tokens on purpose, because free-text date mining is an alarm swamp. The cost of that choice is
   that a commitment written as an ordinary sentence, or parked in a table column, is invisible to
@@ -167,7 +183,9 @@ near-miss behind it does not belong in this section.
   git processes one check may start (one per surface had run past the doctor's time budget); the
   doctor's soft `guard-python3` line, because the host hooks start the guards with `python3` alone
   and a Windows machine may have only the Microsoft Store alias. The `windows` job in
-  `.github/workflows/ci.yml` runs those suites, the doctor, the adapter check, the line budget tests
-  and a `scripts/read-context` smoke on pushes and pull requests to `main`. Its scope is the
+  `.github/workflows/ci.yml` runs those suites (the guard suite's quick tier), the doctor, the
+  adapter check, the line budget tests and a `scripts/read-context` smoke on pushes and pull
+  requests to `main`; `.github/workflows/guard-suite.yml` runs the full guard suite on Windows and
+  on Linux when a change touches the guard. Its scope is the
   operator path. The listed developer suites run on Linux. macOS has no CI job, and actual host
   execution of the Windows hooks needs separate verification.

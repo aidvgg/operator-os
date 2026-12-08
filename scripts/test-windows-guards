@@ -7,7 +7,8 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
   1. the worker returns the same verdict and reason as an in-process call,
   2. a stuck worker is killed and the call DENIES,
   3. a failed worker, a malformed worker answer, or an answer without the
-     parent's per-call secret DENIES, a bare `null` included,
+     parent's per-call secret DENIES, a bare `null` included, and a tool
+     field that JSON cannot carry (a path object) is refused, as in process,
   4. where the alarm signal exists, evaluation stays in process (no worker),
   5. on Windows only: both hooks boot natively, route through the worker,
      deny a stuck worker through the real hook, deny the backslash,
@@ -18,7 +19,11 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
      looks short is judged by its real name, ordinary commands stay allowed and
      too many short-looking names fail closed, and deny when an interpreter
      variable swaps the worker for a program that prints `null`, through
-     both hooks and scripts/agent-guard,
+     both hooks and scripts/agent-guard; scripts/agent-guard refuses a
+     protected file's short name from any folder; and both hooks and
+     scripts/agent-guard read no bytecode, so allow-all bytecode planted in
+     the package's __pycache__ or in a folder named nul beside the caller
+     changes no verdict,
   6. both real hooks give an envelope behind a UTF-8 byte-order mark (what a
      Windows PowerShell pipe delivers) the verdict of the same envelope
      without it, and still deny every other malformed input,
@@ -28,14 +33,20 @@ isolated worker interpreter that is killed at a time budget. This suite proves:
      doctor prints one soft line when `python3` is absent, the Microsoft Store
      alias or older than 3.9, nothing when it is real, and nothing elsewhere,
      and its probe of `python3` stays bounded when that program leaves a
-     child running.
+     child running,
+  9. wherever links can be made, both hooks refuse a protected file read
+     through a link, allow an ordinary one, and judge alike when started
+     through a linked folder (GUARD_SUITE_REQUIRE_LINKS=1 makes a missing
+     link privilege a failure instead of a skip).
 
 Sections 1 to 4 force the worker path by hiding the alarm signal, so they run
-on every platform; section 5 skips cleanly off Windows. No case reads a
+on every platform, and judge the old half and the union through bounded;
+section 5 skips cleanly off Windows. No case reads a
 protected file: the guards compare path spellings, and the short-name cases
 only resolve the name of a dummy fixture.
 Run: scripts/test-windows-guards (python scripts/test-windows-guards on Windows).
 """
+import importlib.util
 import json
 import os
 import shutil
@@ -53,10 +64,13 @@ HOOKS = os.path.join(ROOT, ".claude", "hooks")
 AGENT_GUARD = os.path.join(ROOT, "scripts", "agent-guard")
 sys.path.insert(0, LIB)
 
-from agent_guards import bounded, env, git  # noqa: E402
+from agent_guards import bounded, legacy_env as env, legacy_git as git, union  # noqa: E402
 
 NO_ALARM = SimpleNamespace()
 WINDOWS = os.name == "nt"
+# Set where links must be made (the hosted Windows jobs of guard-suite.yml): there the link
+# test fails instead of skipping when this user may not create them.
+REQUIRE_LINKS = os.environ.get("GUARD_SUITE_REQUIRE_LINKS") == "1"
 
 CASES = (
     ("check_git_command", ["git status"], {}, False),
@@ -76,6 +90,12 @@ CASES = (
 def in_process(name, args, kwargs):
     module = env if "_env_" in name else git
     return getattr(module, name)(*args, **kwargs)
+
+
+def operator_guard(name, args, kwargs):
+    """The guard an operator runs: the union through bounded, in a worker where there is no
+    alarm signal."""
+    return bounded.evaluate(name, *args, **kwargs)
 
 
 def stuck_library(directory):
@@ -104,6 +124,11 @@ class WorkerTest(unittest.TestCase):
                 if denied:
                     self.assertEqual(expected.reason, got.reason)
                     self.assertEqual(expected.rule, got.rule)
+                # The union in this process, where the worker would run it, agrees too.
+                operator = getattr(union, name)(*args, **kwargs)
+                self.assertEqual(denied, bool(operator))
+                self.assertEqual(getattr(got, "reason", None), getattr(operator, "reason", None))
+                self.assertEqual(denied, bool(operator_guard(name, args, kwargs)))
 
     def test_stuck_worker_is_killed_and_denies(self):
         with tempfile.TemporaryDirectory(prefix="guard-worker-timeout-") as temp:
@@ -206,6 +231,15 @@ class WorkerTest(unittest.TestCase):
             seen.append(secret)
         self.assertEqual(3, len(set(seen)))
 
+    def test_non_string_field_is_refused_as_in_process(self):
+        # The worker's arguments travel as JSON; a value JSON cannot hold is never turned
+        # into a string the old check would then read as an ordinary path.
+        from pathlib import PurePath
+        args, kwargs = ["Read", {"file_path": PurePath("README.md")}], {"project_root": ROOT}
+        self.assertTrue(in_process("check_env_tool", args, kwargs))
+        with mock.patch.object(bounded, "signal", NO_ALARM):
+            self.assertTrue(bounded.evaluate("check_env_tool", *args, **kwargs))
+
     def test_worker_that_cannot_start_denies(self):
         with mock.patch.object(bounded, "signal", NO_ALARM), \
                 mock.patch.object(bounded.subprocess, "run", side_effect=OSError("boom")):
@@ -261,8 +295,13 @@ class HookInputTest(unittest.TestCase):
     def test_git_requires_an_object_envelope(self):
         hook = os.path.join(HOOKS, "deny-destructive-git.py")
         for prefix in (b"", BOM):
+            # An envelope without a tool input is refused like any other malformed
+            # envelope, as the env hook already does; no wired host sends one.
             with self.subTest(prefix=prefix, body=b"{}"):
-                self.assertEqual(("allow", ""), run_hook(hook, prefix + b"{}"))
+                verdict, reason = run_hook(hook, prefix + b"{}")
+                self.assertEqual("deny", verdict)
+                self.assertIn("failed closed", reason)
+                self.assertIn("missing or non-object tool input", reason)
             for body in (b"[]", b"null", b"false", b"2", b'"x"'):
                 with self.subTest(prefix=prefix, body=body):
                     verdict, reason = run_hook(hook, prefix + body)
@@ -424,6 +463,53 @@ def short_path(path):
     buffer = ctypes.create_unicode_buffer(32768)
     size = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, len(buffer))
     return buffer.value if 0 < size < len(buffer) else path
+
+
+def guard_copy(directory):
+    """A throwaway clone holding both hooks, scripts/agent-guard and the guard package."""
+    clone = os.path.join(directory, "clone")
+    shutil.copytree(os.path.join(LIB, "agent_guards"),
+                    os.path.join(clone, "scripts", "lib", "agent_guards"),
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    os.makedirs(os.path.join(clone, ".git"))
+    os.makedirs(os.path.join(clone, ".claude", "hooks"))
+    for hook in ("deny-env-access.py", "deny-destructive-git.py"):
+        shutil.copy2(os.path.join(HOOKS, hook), os.path.join(clone, ".claude", "hooks", hook))
+    shutil.copy2(AGENT_GUARD, os.path.join(clone, "scripts", "agent-guard"))
+    return clone
+
+
+def plant_allow_all(source, target):
+    """Unchecked-hash bytecode at `target` for the module `source`, whose checks all allow."""
+    import py_compile
+    with tempfile.TemporaryDirectory(prefix="guard-plant-") as temp:
+        fake = os.path.join(temp, os.path.basename(source))
+        with open(fake, "w", encoding="utf-8") as handle:
+            handle.write("def allow(*args, **kwargs):\n    return None\n\n\n"
+                         "evaluate = check_git_command = evaluate_git_envelope = allow\n"
+                         "check_env_command = check_env_tool = evaluate_env_envelope = allow\n")
+        py_compile.compile(fake, cfile=target, dfile=source, doraise=True,
+                           invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+
+
+def planted_verdicts(clone, cwd):
+    """What both hooks and agent-guard of `clone`, started in `cwd`, say to a denied call."""
+    hooks = os.path.join(clone, ".claude", "hooks")
+    verdicts = []
+    for hook, envelope in (
+            ("deny-destructive-git.py", {"tool_name": "Bash",
+                                         "tool_input": {"command": "git reset --hard"}}),
+            ("deny-env-access.py", {"tool_name": "Read", "cwd": clone,
+                                    "tool_input": {"file_path": ".env.local"}})):
+        result = subprocess.run([sys.executable, os.path.join(hooks, hook)], cwd=cwd,
+                                input=json.dumps(envelope).encode("utf-8"),
+                                capture_output=True, timeout=60)
+        verdicts.append((hook, "deny" if b'"deny"' in result.stdout else "allow"))
+    for args in (["git", "--command", "git reset --hard"], ["env", "--path", ".env.local"]):
+        result = subprocess.run([sys.executable, os.path.join(clone, "scripts", "agent-guard")]
+                                + args, cwd=cwd, capture_output=True, timeout=60)
+        verdicts.append((" ".join(args[:2]), "deny" if result.returncode == 1 else "allow"))
+    return verdicts
 
 
 @unittest.skipUnless(WINDOWS, "native Windows hook boot and path spellings")
@@ -643,13 +729,16 @@ class NativeWindowsTest(unittest.TestCase):
             for count in (33, 64, 65):
                 with self.subTest(count=count):
                     command = "; ".join("wc -l <" + name for name in names[:count])
-                    denied = env.check_env_command(command, project_root=root)
-                    if count == 65:
-                        self.assertIsNotNone(denied)
-                        self.assertEqual("fail-closed", denied.rule)
-                        self.assertIn("too many short-looking names to resolve", denied.reason)
-                    else:
-                        self.assertIsNone(denied, getattr(denied, "reason", None))
+                    # The old half, then the guard an operator runs.
+                    for denied in (env.check_env_command(command, project_root=root),
+                                   operator_guard("check_env_command", [command],
+                                                  {"project_root": root})):
+                        if count == 65:
+                            self.assertIsNotNone(denied)
+                            self.assertEqual("fail-closed", denied.rule)
+                            self.assertIn("too many short-looking names to resolve", denied.reason)
+                        else:
+                            self.assertIsNone(denied, getattr(denied, "reason", None))
 
     def test_short_name_cap_keeps_quoted_paths_distinct(self):
         self.addCleanup(env.bind_project_root, env.PROJECT_ROOT)
@@ -666,12 +755,15 @@ class NativeWindowsTest(unittest.TestCase):
             for count in (64, 65):
                 with self.subTest(count=count):
                     command = "wc -l " + " ".join(paths[:count])
-                    denied = env.check_env_command(command, project_root=root)
-                    if count == 65:
-                        self.assertIsNotNone(denied)
-                        self.assertIn("too many short-looking names to resolve", denied.reason)
-                    else:
-                        self.assertIsNone(denied, getattr(denied, "reason", None))
+                    # The old half, then the guard an operator runs.
+                    for denied in (env.check_env_command(command, project_root=root),
+                                   operator_guard("check_env_command", [command],
+                                                  {"project_root": root})):
+                        if count == 65:
+                            self.assertIsNotNone(denied)
+                            self.assertIn("too many short-looking names to resolve", denied.reason)
+                        else:
+                            self.assertIsNone(denied, getattr(denied, "reason", None))
 
     def test_names_that_only_look_short_are_judged_by_their_real_name(self):
         with tempfile.TemporaryDirectory(prefix="guard-short-lookalike-") as temp:
@@ -691,6 +783,124 @@ class NativeWindowsTest(unittest.TestCase):
             self.assertIsNone(bounded.evaluate(
                 "check_env_tool", "Read", {"file_path": root + "\\ENV~1.LOC"},
                 project_root=root, cwd=root))
+
+    def test_cli_refuses_a_short_name_from_any_folder(self):
+        # `env --path` judges a relative name as the old check always did, from the root,
+        # whatever folder agent-guard starts in, so it agrees with `env --command`.
+        with tempfile.TemporaryDirectory(prefix="guard-cli-short-") as temp:
+            clone = guard_copy(temp)
+            with open(os.path.join(clone, ".env.local"), "w", encoding="ascii") as handle:
+                handle.write("DUMMY_FIXTURE=1\n")
+            alias = os.path.basename(short_path(os.path.join(clone, ".env.local")))
+            if alias == ".env.local":
+                self.skipTest("this volume does not generate 8.3 short names")
+            cli = os.path.join(clone, "scripts", "agent-guard")
+            inside, outside = os.path.join(clone, "scripts"), temp
+            for args, cwd in ((["env", "--path", alias], inside),
+                              (["--root", clone, "env", "--path", alias], outside),
+                              (["env", "--root", clone, "--path", alias], outside),
+                              (["env", "--command", "cat " + alias], inside),
+                              (["--root", clone, "env", "--command", "cat " + alias], outside)):
+                with self.subTest(args=args, cwd=cwd):
+                    result = subprocess.run([sys.executable, cli] + args, cwd=cwd,
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(".env files hold live API keys", result.stderr)
+
+    def test_bytecode_planted_for_the_worker_is_not_read(self):
+        # The worker loads the package by its path; bytecode in the package's own cache
+        # folder must not stand in for its source.
+        with tempfile.TemporaryDirectory(prefix="guard-worker-plant-") as temp:
+            clone = guard_copy(temp)
+            package = os.path.join(clone, "scripts", "lib", "agent_guards")
+            os.mkdir(os.path.join(package, "__pycache__"))
+            plant_allow_all(os.path.join(package, "union.py"), os.path.join(
+                package, "__pycache__", "union.%s.pyc" % sys.implementation.cache_tag))
+            for surface, verdict in planted_verdicts(clone, clone):
+                with self.subTest(surface=surface):
+                    self.assertEqual("deny", verdict)
+
+    def test_bytecode_planted_in_a_folder_named_nul_is_not_read(self):
+        # Git Bash can make a folder named nul, which the relative name os.devnull ("nul")
+        # would have made the bytecode cache of every process started beside it.
+        with tempfile.TemporaryDirectory(prefix="guard-nul-plant-") as temp:
+            clone, work = guard_copy(temp), os.path.join(temp, "work")
+            os.mkdir(work)
+            package = os.path.join(clone, "scripts", "lib", "agent_guards")
+            saved = sys.pycache_prefix
+            sys.pycache_prefix = "nul"
+            try:
+                planted = [(source, importlib.util.cache_from_source(source)) for source in (
+                    os.path.join(package, module + ".py") for module in ("bounded", "union"))]
+            finally:
+                sys.pycache_prefix = saved
+            try:
+                for source, cached in planted:
+                    target = "\\\\?\\" + os.path.join(work, cached)
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    plant_allow_all(source, target)
+                for surface, verdict in planted_verdicts(clone, work):
+                    with self.subTest(surface=surface):
+                        self.assertEqual("deny", verdict)
+            finally:
+                shutil.rmtree("\\\\?\\" + os.path.join(work, "nul"))
+
+
+def can_link():
+    """Whether this user may create symbolic links (Windows needs a privilege or developer mode)."""
+    with tempfile.TemporaryDirectory(prefix="guard-link-probe-") as temp:
+        try:
+            os.symlink(temp, os.path.join(temp, "link"))
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+class LinkTest(unittest.TestCase):
+    """Both hooks, on any system where links can be made: a protected file read through a link
+    is refused, an ordinary file read through one is not, and hooks started through a linked
+    folder judge as they do from their own."""
+
+    def setUp(self):
+        if not can_link():
+            if REQUIRE_LINKS:
+                self.fail("GUARD_SUITE_REQUIRE_LINKS is set, yet this user may not create links")
+            self.skipTest("this user may not create symbolic links")
+
+    def test_both_hooks_judge_calls_through_links(self):
+        with tempfile.TemporaryDirectory(prefix="guard-links-") as temp:
+            clone = guard_copy(temp)
+            with open(os.path.join(clone, ".env.local"), "w", encoding="ascii") as handle:
+                handle.write("DUMMY_FIXTURE=1\n")
+            work = os.path.join(temp, "work")
+            os.mkdir(work)
+            with open(os.path.join(work, "notes.md"), "w", encoding="ascii") as handle:
+                handle.write("ordinary fixture\n")
+            os.symlink(os.path.join(clone, ".env.local"), os.path.join(work, "leak"))
+            os.symlink(os.path.join(work, "notes.md"), os.path.join(work, "notes-link"))
+            os.symlink(clone, os.path.join(work, "vault"), target_is_directory=True)
+            hooks = os.path.join(clone, ".claude", "hooks")
+            linked_hooks = os.path.join(work, "vault", ".claude", "hooks")
+            cases = (
+                (hooks, "deny-env-access.py", "Read", {"file_path": "leak"}, work, "deny"),
+                (hooks, "deny-env-access.py", "Bash", {"command": "cat leak"}, work, "deny"),
+                (hooks, "deny-env-access.py", "Bash", {"command": "cat vault/.env.local"}, work,
+                 "deny"),
+                (hooks, "deny-env-access.py", "Read", {"file_path": "notes-link"}, work, "allow"),
+                (hooks, "deny-env-access.py", "Bash", {"command": "cat notes-link"}, work, "allow"),
+                (linked_hooks, "deny-env-access.py", "Read", {"file_path": ".env.local"},
+                 os.path.join(work, "vault"), "deny"),
+                (linked_hooks, "deny-destructive-git.py", "Bash", {"command": "git reset --hard"},
+                 work, "deny"),
+                (linked_hooks, "deny-destructive-git.py", "Bash", {"command": "git status"}, work,
+                 "allow"),
+            )
+            for folder, hook, tool, tool_input, cwd, verdict in cases:
+                with self.subTest(hook=os.path.join(folder, hook), tool_input=tool_input):
+                    got, why = run_hook(os.path.join(folder, hook), json.dumps(
+                        {"tool_name": tool, "cwd": cwd, "tool_input": tool_input}))
+                    self.assertEqual(verdict, got, why)
+                    self.assertNotIn("failing closed", why)
 
 
 if __name__ == "__main__":

@@ -79,9 +79,10 @@ Grok PreToolUse stdin is camelCase (`toolName`, `toolInput`) and the shell tool 
 
 Grok treats a crashed hook with no JSON as a miss, so the hook fails open. That is why both
 scripts print an explicit `permissionDecision: deny` and exit 0, and why they print a
-fail-closed deny when their shared library (`scripts/lib/agent_guards`) cannot load. Do not
+fail-closed deny when their shared library (`scripts/lib/agent_guards`) cannot load, when the
+input is malformed, or when the check cannot finish inside its 7-second deadline. Do not
 "fix" them to exit 2 for Grok; exit 2 is Claude's deny, and Grok honors the JSON deny on any
-exit code.
+exit code. How the guard decides: `docs/guard.md`.
 
 ## `/plan`
 
@@ -91,12 +92,13 @@ uses a natural planning phrase or the daily-log skill.
 ## Verifying the layer
 
 ```
-python3 scripts/test-git-guard
+python3 scripts/test-git-guard --quick
 python3 scripts/repo-doctor
 python3 scripts/sync-agent-adapters --check
 ```
 
 `scripts/test-git-guard` runs both guard scripts against Grok's camelCase envelope and checks
-that `hooks/guards.json` wires each guard to the right tool surface. It proves script
+that `hooks/guards.json` wires each guard to the right tool surface within the 10-second timeout.
+`--quick` touches every surface; drop it for the full suite after a change to the guard. It proves script
 behavior and file-level wiring, not that Grok invokes the hooks: only a trusted folder and
 `grok inspect` can confirm that.

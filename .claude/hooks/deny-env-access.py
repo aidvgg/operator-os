@@ -1,41 +1,83 @@
 #!/usr/bin/env python3
-"""PreToolUse guard for the repo-root provider-key files.
+"""PreToolUse adapter for the shared env-file guard.
 
-The wrappers load provider keys inside their own process. Agent tools may write
-prose or code that discusses the control, but no tool may target the protected
-paths directly, select them through a glob, or use the bounded direct shell
-reconstruction forms the library normalizes.
-
-Claude Code runs this hook for every tool. Known prose and code fields on its
-built-ins are exempt, while unknown tools are scanned conservatively. Codex
-projects shell calls to `Bash` plus a string `command`, and native edits
-to `apply_patch` plus the raw patch string. Grok Build sends camelCase
-`toolName` / `toolInput`, with shell as `run_terminal_command` and edits as
-`search_replace` / `write`. Patch bodies are content, so only recognized target
-headers are scanned. Unknown header grammar fails closed.
-
-This command-string layer remains a floor, not a complete filesystem fence.
-Nested interpreters can synthesize a path without ever placing its spelling or
-a resolving glob in the hook envelope. Codex has a per-path filesystem profile,
-but this repo has not adopted it. See .codex/README.md.
-
-Fixtures: scripts/test-git-guard.
-
-Implementation: thin stdin adapter over scripts/lib/agent_guards (shared with
-the scripts/agent-guard CLI), called through agent_guards.bounded, which runs
-the check in a worker killed at a time budget where the platform has no alarm
-signal (Windows). Deny classes and reason strings live in the library. A
-missing or broken library, invalid JSON or any internal error
-prints a fail-closed deny, never a crash: a hook that exits without JSON
-fails open on Claude Code and Grok.
+Rules, shell parsing and evaluation budgets live in scripts/lib/agent_guards.
+Startup hardening runs before imports; library failures deny with a neutral reason.
 """
-import json
+# --- boot: the same lines in each guard and agent entry script (scripts/test-git-guard) ---
+# A pipe planted as a module's cached bytecode in an in-tree __pycache__ hangs every import of that
+# module, so a guard hook runs into its host's timeout and denies nothing. With only modules Python
+# has already loaded (a shared helper would be read through that same cache), the cache moves to a
+# private folder or nowhere, this script's folder leaves sys.path, and a repo package loads by path,
+# so nothing planted in the clone stands in for a standard module.
 import os
+import stat
 import sys
+
+
+def _boot_cache():
+    """~/.cache/operator-os/pycache ($XDG_CACHE_HOME when set and absolute), made 0700 and used
+    only as a real folder of this user's own. Anything else, a link included, turns the cache off:
+    the null device by its absolute name, which holds no file whatever the working folder, so each
+    import compiles from source. Silent, since what these scripts print is their answer."""
+    # POSIX ownership bits cannot authenticate a Windows cache directory. There os.devnull is the
+    # relative name nul, which would read bytecode from a folder named nul beside the caller.
+    if os.name == "nt":
+        sys.dont_write_bytecode = True
+        return os.path.abspath(os.devnull)
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    base = base if os.path.isabs(base) else os.path.join(os.path.expanduser("~"), ".cache")
+    folder = os.path.join(base, "operator-os", "pycache")
+    try:
+        if not os.path.isabs(folder):  # no home folder to name: never one relative to the cwd
+            raise OSError("no home folder")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        info = os.lstat(folder)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise OSError("not a folder of this user's own")
+        os.chmod(folder, 0o700)
+    except OSError:
+        sys.dont_write_bytecode = True
+        return os.devnull
+    return folder
+
+
+def _boot_package(folder):
+    """The repo package in `folder`, loaded from there by path and never looked up on sys.path."""
+    name = os.path.basename(folder)
+    if name not in sys.modules:  # a test may have loaded it already
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(folder, "__init__.py"), submodule_search_locations=[folder])
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(sys.modules[name])
+        except BaseException:
+            del sys.modules[name]
+            raise
+    return sys.modules[name]
+
+
+def _boot_keeps(entry, own):
+    """Whether an import path entry stays: one that resolves to a folder other than `own`. An
+    entry that cannot be resolved, such as a relative one once the working folder is gone, is
+    dropped, so the filter never raises before the script's own failure path can answer."""
+    try:
+        return os.path.realpath(entry or os.curdir) != own
+    except (OSError, ValueError):
+        return False
+
+
+if __name__ == "__main__":  # a test that loads this file keeps its own cache and path
+    sys.pycache_prefix = _boot_cache()
+    _BOOT_OWN = os.path.dirname(os.path.realpath(__file__))  # Python put this folder first
+    sys.path[:] = [entry for entry in sys.path if _boot_keeps(entry, _BOOT_OWN)]
+# --- end boot ---
+
+import json  # noqa: E402
 
 _HOOK_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HOOK_DIR, "..", ".."))
-sys.path.insert(0, os.path.join(_ROOT, "scripts", "lib"))
 
 # Same wording as agent_guards.env.FAIL_CLOSED_REASON, held here so it still
 # prints when the library itself cannot load.
@@ -57,6 +99,7 @@ def fail_closed(detail):
 
 
 try:
+    _boot_package(os.path.join(_ROOT, "scripts", "lib", "agent_guards"))
     from agent_guards.common import pretooluse_deny_payload
     from agent_guards.bounded import evaluate
 except Exception:
