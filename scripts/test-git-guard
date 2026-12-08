@@ -2744,10 +2744,11 @@ def check_cli_cwd(failures):
 def check_entry_boot(failures):
     """Every guard entry script on the command line shows its help under hostile import and
     cache plants, and refuses in one line when its guard library cannot load; agent-guard
-    also when a parser module cannot load. The five entry scripts' boot blocks are the same.
+    also when a parser module cannot load. The five entry scripts' boot blocks are the same, and
+    each hook started from a deleted working folder with an unresolvable import path still denies.
 
     --help exits before mutation or inbox processing; all entrypoints and packages
-    are disposable copies. Eight checks per entrypoint, then three.
+    are disposable copies. Eight checks per entrypoint, then three, then four.
     """
     import stat
 
@@ -2857,6 +2858,38 @@ def check_entry_boot(failures):
     tick()
     if len(blocks) != 1:
         failures.append("entry boot: the five entry scripts' boot blocks differ")
+    # Started from a working folder that no longer exists, an empty or relative import path
+    # entry cannot be resolved. The hook must still answer with a deny, never crash: a host
+    # reads a hook that exits without a decision as an allow.
+    if os.name == "nt":
+        skip("check_entry_boot: hooks started from a deleted working folder",
+             "this system cannot delete a process's working folder")
+        return
+    with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
+        home = os.path.join(temp, "home")
+        for (hook, payload), path in ((call, path) for call in BOOT_CALLS
+                                      for path in (os.pathsep + temp, "lib")):
+            def start(*argv):
+                return subprocess.run(["sh", "-c", 'cd "$1" && rmdir "$1" && shift && exec "$@"',
+                                       "sh", tempfile.mkdtemp(dir=temp)] + list(argv),
+                                      input=json.dumps(payload), capture_output=True, text=True,
+                                      timeout=60, env=boot_env(home, {"PYTHONPATH": path}))
+            if start(sys.executable, "-c", "pass").returncode != 0:
+                skip("check_entry_boot: %s from a deleted working folder with PYTHONPATH=%r"
+                     % (os.path.basename(hook), path),
+                     "this Python cannot start from a deleted working folder")
+                continue
+            proc = start(sys.executable, hook)
+            try:
+                decision = json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"]
+            except (ValueError, KeyError, TypeError):
+                decision = None
+            tick()
+            if proc.returncode != 0 or decision != "deny":
+                failures.append("entry boot: %s from a deleted working folder with PYTHONPATH=%r "
+                                "should deny and exit 0, got exit %d and %r: %s"
+                                % (os.path.basename(hook), path, proc.returncode,
+                                   proc.stdout[:120], proc.stderr.strip()[-200:]))
 
 
 def sampler(every):

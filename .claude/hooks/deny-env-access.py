@@ -58,10 +58,20 @@ def _boot_package(folder):
     return sys.modules[name]
 
 
+def _boot_keeps(entry, own):
+    """Whether an import path entry stays: one that resolves to a folder other than `own`. An
+    entry that cannot be resolved, such as a relative one once the working folder is gone, is
+    dropped, so the filter never raises before the script's own failure path can answer."""
+    try:
+        return os.path.realpath(entry or os.curdir) != own
+    except (OSError, ValueError):
+        return False
+
+
 if __name__ == "__main__":  # a test that loads this file keeps its own cache and path
     sys.pycache_prefix = _boot_cache()
     _BOOT_OWN = os.path.dirname(os.path.realpath(__file__))  # Python put this folder first
-    sys.path[:] = [entry for entry in sys.path if os.path.realpath(entry or os.curdir) != _BOOT_OWN]
+    sys.path[:] = [entry for entry in sys.path if _boot_keeps(entry, _BOOT_OWN)]
 # --- end boot ---
 
 import json  # noqa: E402
