@@ -62,11 +62,14 @@ Each guarded call goes through these steps, in order.
    quoting, git's global options and each subcommand's own options, and pathspecs read from files.
    It closes the misses of text matching, the same destructive command written another way. It can
    only add refusals; it never turns a refusal of the earlier checks into an allow. On Windows the
-   git check also reads each Windows path word a second time, as that system reads it (a drive
-   path with backslashes, and Git Bash's `/c/...` spelling as a drive path), and resolves rooted
-   and drive pathspecs and `~` from `HOME` as Git Bash does. The env check follows symbolic links
-   there too, by drive and with 8.3 short names expanded, so a read of a protected file through a
-   link is refused on Windows as on Linux. These readings only add refusals.
+   git check also reads each Windows path word that does not start with a quote a second time, as
+   that system reads it (a drive path with backslashes, and Git Bash's `/c/...` spelling as a drive
+   path). If that second reading cannot be parsed, the first reading stands. It resolves rooted and
+   drive pathspecs from the working folder, drive and all, and when it checks a pathspec for a
+   sweep it reads `~` both from `HOME`, as Git Bash does, and from the user profile. The env check
+   follows symbolic links there too, by drive and with 8.3 short names expanded, so a read of a
+   protected file named through a link is refused on Windows as on Linux. These readings only add
+   refusals. The Windows spellings they do not read yet are listed under Limits.
 5. **One deadline covers both halves.** Seven seconds, inside the 10-second hook timeout every host
    is wired with.
 
@@ -246,6 +249,15 @@ configuration set through environment variables is not seen by the check. Names 
 time can pass on any platform, and on every platform a wildcard attached to a redirection or
 inside a quoted command string can stay part of one word, so the guard can miss the file the shell
 selects for a redirected input.
+
+**On Windows, some spellings are not read yet.** Each of these can pass where the plain spelling
+of the same command is refused:
+
+- A Git Bash path in quotes or with escaped spaces: `git -C "/c/work/repo" checkout file.txt`.
+- A file written under one spelling or letter case and used under another: `printf 'git checkout file.txt' > s.sh && bash S.SH`.
+- An absolute pathspec that names the working folder by its 8.3 name, with a trailing dot or space, with the `\\.\` prefix, or as a bare drive: `git add "C:/work/repo."` run in `C:/work/repo`.
+- `~` where `HOME` differs from the user profile, outside a pathspec sweep: `cd ~/repo && git checkout file.txt`.
+- A glob through a junction: `cat junction/.[e]nv*`.
 
 **It reads shell syntax only.** PowerShell and cmd syntax is not parsed. PowerShell and cmd path
 forms, including extended-length paths and administrative shares, can pass. Git Bash mount points

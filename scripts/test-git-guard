@@ -1270,6 +1270,8 @@ GIT_DENY.extend([
     'HOME=/tmp/h git fetch',
     'XDG_CONFIG_HOME=/tmp/xdg git pull',
     'git --git-dir=/tmp/other.git fetch origin',
+    # Where the folder is unknown, a drive's `..` is read as `..`, a sweep from the top.
+    'cd "$X" && git add C:/..',
 ])
 
 GIT_DENY_CALLS.extend([
@@ -1283,6 +1285,9 @@ GIT_ALLOW.extend([
     'git -C /srv/example/checkout-app log -- notes.md',
     'git restore --st outputs/foo.md',
     "git log --grep 'reset --hard'",
+    # A Windows path word that ends a quoted text: its Windows reading cannot be parsed.
+    "echo 'copy it to C:\\temp\\'",
+    "git commit -m 'moved the tool to C:\\tools\\'",
 ])
 
 ENV_DENY.extend([
@@ -2739,6 +2744,42 @@ def check_cli_cwd(failures):
             tick()
             if proc.returncode != want:
                 failures.append("cli root placement: %r returned %d, expected %d" % (args, proc.returncode, want))
+        # Python 3.9 to 3.12 on Windows call a path with one leading slash absolute (3.13 does
+        # not): the same verdicts with that answer, the protected file still refused.
+        rows = [("command", "cd /tmp && ls", False), ("command", "ls -la 2>/dev/null", False),
+                ("command", "cat /etc/hosts", False), ("Read", "/c/work/notes.txt", False),
+                ("command", "cat " + shlex.quote(_secret), True)]
+        proc = subprocess.run([sys.executable, "-c", OLDER_ISABS_PROBE,
+                               os.path.join(clone, "scripts", "lib"), clone, work,
+                               json.dumps([row[:2] for row in rows])],
+                              capture_output=True, text=True, env=GUARD_ENV, timeout=60)
+        verdicts, reasons = proc.stdout.split(), proc.stderr.splitlines()
+        for at, (kind, value, denied) in enumerate(rows):
+            tick()
+            verdict = verdicts[at] if at < len(verdicts) else "no answer"
+            if verdict != ("deny" if denied else "allow"):
+                failures.append("older isabs: %s %r should %s but %s: %s" % (
+                    kind, value, "DENY" if denied else "ALLOW", verdict,
+                    (reasons[at] if at < len(reasons) else proc.stderr[-200:]).strip()))
+
+
+OLDER_ISABS_PROBE = r'''
+import json, ntpath, sys
+def isabs(path):
+    head = path[:3].replace("/", "\\")
+    return head.startswith("\\") or head.startswith(":\\", 1)
+ntpath.isabs = isabs
+sys.path.insert(0, sys.argv[1])
+from agent_guards import union
+for kind, value in json.loads(sys.argv[4]):
+    if kind == "command":
+        found = union.check_env_command(value, project_root=sys.argv[2], cwd=sys.argv[3])
+    else:
+        found = union.check_env_tool(kind, {"file_path": value}, project_root=sys.argv[2],
+                                     cwd=sys.argv[3])
+    print("deny" if found else "allow")
+    print(getattr(found, "reason", "")[-90:], file=sys.stderr)
+'''
 
 
 def check_entry_boot(failures):

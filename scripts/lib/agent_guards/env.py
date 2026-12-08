@@ -61,7 +61,7 @@ TOO_LARGE = "too large to check in time; split the command"
 
 
 from .common import GuardDeny, envelope_tool, ShellWord, normalize_shell_quotes, SHELL_SOURCE_WORD, code_sink_texts
-from .git import argument_roles, shell_tokens, shell_commands, command_substitutions, TooLarge
+from .git import argument_roles, shell_tokens, shell_commands, command_substitutions, TooLarge, is_absolute
 
 
 def make_deny(detail=None):
@@ -96,7 +96,7 @@ def read_metadata_line(path, prefix=None):
 
 
 def resolve_metadata_path(value, relative_to):
-    path = value if os.path.isabs(value) else os.path.join(relative_to, value)
+    path = value if is_absolute(value) else os.path.join(relative_to, value)
     return os.path.realpath(os.path.normpath(path))
 
 
@@ -265,10 +265,10 @@ def real_path(path):
     if path in memo:
         return memo[path]
     result = None
-    if isinstance(path, str) and os.path.isabs(path) and "\x00" not in path:
+    if isinstance(path, str) and is_absolute(path) and "\x00" not in path:
         root, pending = path_parts(path)
         resolved, hops, result = root, 0, root
-        while pending:
+        while pending and root:
             part = pending.pop(0)
             if part == ".":
                 continue
@@ -358,8 +358,8 @@ def resolves_through_link(value, scopes):
         expanded = expand_shell_tilde(value, scope)
         if expanded is None:
             continue
-        if not os.path.isabs(expanded):
-            base = real_path(scope) if os.path.isabs(scope) else None
+        if not is_absolute(expanded):
+            base = real_path(scope) if is_absolute(scope) else None
             if base is None:
                 continue
             expanded = os.path.join(base, expanded)
@@ -421,7 +421,7 @@ def scoped_candidates(scope, cwd, allow_parent=False):
     if key in memo:
         return memo[key]
     base = os.path.expanduser(scope or cwd or PROJECT_ROOT)
-    if not os.path.isabs(base):
+    if not is_absolute(base):
         base = os.path.join(cwd or PROJECT_ROOT, base)
     base = os.path.realpath(os.path.normpath(base))
     base_cmp = base.casefold()
@@ -482,7 +482,7 @@ def glob_hits(pattern, scope=None, cwd=None, shell=False, dotglob=False):
         return True
     allow_parent = ".." in pattern.split("/")
     candidates = ([(path.replace(os.sep, "/")) for path in protected_paths()]
-                  if os.path.isabs(pattern)
+                  if is_absolute(pattern)
                   else scoped_candidates(scope, cwd, allow_parent))
     dotless = shell and not dotglob
     for expanded in expansions:
@@ -566,12 +566,12 @@ def through_linked_prefix(normalized, scope, cwd, dotless):
         start = "/".join(literal) or "/"
     else:
         base = os.path.expanduser(scope or cwd or PROJECT_ROOT)
-        if not os.path.isabs(base):
+        if not is_absolute(base):
             base = os.path.join(cwd or PROJECT_ROOT, base)
         start = os.path.join(base, *literal)
     if start.startswith("~"):
         start = os.path.expanduser(start)
-    if not os.path.isabs(start):
+    if not is_absolute(start):
         return False
     start = os.path.normpath(start)
     landed = real_path(start)
@@ -610,7 +610,7 @@ def shell_assignments(command):
     """
     values = {}
     home = os.path.expanduser("~")
-    if os.path.isabs(home):
+    if is_absolute(home):
         values["HOME"] = [home]
     for match in SHELL_ASSIGNMENT.finditer(command):
         value = next((group for group in match.groups()[1:]
@@ -877,7 +877,7 @@ def shell_scopes(tokens, cwd=None):
     root, and against every literal cd target seen, whatever its position. A
     directory named twice (`cd pkg && ... && cd ..` in a loop) is one scope."""
     cwd = cwd or PROJECT_ROOT
-    if not os.path.isabs(cwd):
+    if not is_absolute(cwd):
         cwd = os.path.join(PROJECT_ROOT, cwd)
     current = settle(cwd)
     scopes = unique([current, PROJECT_ROOT])
@@ -903,7 +903,7 @@ def shell_scopes(tokens, cwd=None):
         if target is None:
             return None
         current = settle(
-            target if os.path.isabs(target) else os.path.join(current, target))
+            target if is_absolute(target) else os.path.join(current, target))
         scopes.append(current)
     return unique(scopes)
 

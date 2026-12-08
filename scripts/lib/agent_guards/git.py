@@ -571,10 +571,9 @@ def pattern_parts(pattern, where):
     shares with the working directory, which may be the top."""
     path = canonical(pattern)
     anchored = path.startswith("/")
-    if os.name == "nt" and (anchored or os.path.splitdrive(pattern)[0]):
-        if not where:
-            return None
+    if os.name == "nt" and where and (anchored or os.path.splitdrive(pattern)[0]):
         # Read as change_dir reads a folder: on where's drive unless it names its own.
+        # Where that folder is unknown, the pattern is read below as on other systems.
         path, anchored = os.path.normpath(os.path.join(where, pattern)), True
     if anchored:
         if not where:
@@ -690,11 +689,19 @@ def names_pathspec(arg, where):
             or sweeps_tree(arg, where))
 
 
+def is_absolute(path):
+    """os.path.isabs as Python 3.13 answers it: on Windows a path with one leading
+    slash (/tmp, \\x) names a folder on the current drive, so it is relative there."""
+    if os.name == "nt" and path[:1] in ("/", "\\") and path[1:2] not in ("/", "\\"):
+        return False
+    return os.path.isabs(path)
+
+
 def exists_here(arg, where):
     if not where or arg in ("-", "") or "$" in arg or "`" in arg:
         return False
     path = os.path.expanduser(arg)
-    return os.path.lexists(path if os.path.isabs(path) else os.path.join(where, path))
+    return os.path.lexists(path if is_absolute(path) else os.path.join(where, path))
 
 
 def change_dir(where, target):
@@ -702,7 +709,7 @@ def change_dir(where, target):
     if where is None or "$" in target or "`" in target or target == "-":
         return None
     target = os.path.expanduser(target)
-    return os.path.normpath(target if os.path.isabs(target) else os.path.join(where, target))
+    return os.path.normpath(target if is_absolute(target) else os.path.join(where, target))
 
 
 def rule_reset(args, where):
@@ -2127,13 +2134,19 @@ GIT_BASH_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/|$)")
 
 def windows_reading(command):
     """On Windows, the command with each Windows path word quoted as that system
-    reads it, or None when there is none. It is judged after the command itself,
-    so it only adds denials."""
+    reads it, or None when there is none or that reading cannot be parsed. It is
+    judged after the command itself, so it only adds denials."""
     if os.name != "nt":
         return None
     reading = WINDOWS_PATH_WORD.sub(
         lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", command)
-    return reading if reading != command else None
+    if reading == command:
+        return None
+    try:
+        shell_tokens(reading)
+    except ValueError:
+        return None
+    return reading
 
 
 def check_git_command(command, cwd=None):
