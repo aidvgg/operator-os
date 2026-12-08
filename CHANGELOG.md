@@ -178,9 +178,9 @@ section 7, Upgrades.
   `to-tickets`, `implement`, `tdd` and `setup-matt-pocock-skills`, verbatim from
   github.com/mattpocock/skills at commit `5863806dd4e15c63174bee4e7515a4256792ecfa`, MIT, with the
   upstream licence text at `skills/grilling/LICENSE`. All seven have registry rows on both hosts;
-  the five above set `user_invoked`. `skills/VENDORED.md` holds their provenance, the one
-  modification (the added licence file) and seven local corrections. The vendored adapters direct
-  readers to apply those corrections before following the upstream instructions.
+  the five above set `user_invoked`. Each adapter tells agents to read the canonical skill file
+  in full. `CLAUDE.md` directs them to the seven local corrections in `skills/VENDORED.md`, which
+  also records provenance and the one modification (the added licence file).
 - `scripts/test-windows-guards`: worker verdict parity, deny on a stuck, failed or malformed worker
   or on an answer without the call's secret,
   the in-process path where the alarm exists, the byte-order-mark cases through the real hook files,
@@ -189,7 +189,7 @@ section 7, Upgrades.
   variables that swap the worker for a program printing `null` (through both hooks and
   `scripts/agent-guard`), and a parse of each Windows form by Windows PowerShell itself.
 - `scripts/test-agent-adapters` exercises the generator in disposable repositories. It covers
-  `user_invoked` on both hosts, invalid flag values, stale adapters, vendored skill instructions,
+  `user_invoked` on both hosts, invalid flag values, stale adapters, historical vendored adapter text,
   staged checks and the number of Git processes a run starts. Windows cases cover index mode
   repair in a repository created from copied files and preservation of partially staged content.
 - The `windows-latest` job runs both guard suites, the doctor, the adapter check and fixtures,
@@ -229,6 +229,8 @@ section 7, Upgrades.
 - On Windows, `python scripts/sync-agent-adapters --write` sets the tracked generator to
   `100755` and tracked generated files to `100644` in the Git index. It lists changed paths
   after `agent-adapters: updated` and preserves the content already staged for each path.
+- A push that includes earlier release commits passes the per-commit adapter check because
+  `scripts/sync-agent-adapters --check` accepts both versions of the vendored adapter text.
 - On Windows, the doctor and deadline clock read and print UTF-8 even with Python's UTF-8 mode
   off. The full scan works from a non-ASCII checkout path, and closed decision reviews drop out
   of both the clock and the doctor's overdue count.
@@ -238,10 +240,12 @@ section 7, Upgrades.
 - Both PDF generators look for `Google/Chrome/Application/chrome.exe` under `ProgramFiles`,
   `ProgramFiles(x86)` and `LOCALAPPDATA`, in order. An existing `CHROME_BIN` path takes
   precedence. The proposal generator tries its `--chrome` argument first.
-- For a non-object JSON value the git guard gives
-  `Expected a JSON object [malformed hook input, failing closed]`. The Windows env guard counts
-  each distinct short-looking name once, including redirection targets. A command with 64 is
-  within the cap. The 65th distinct name triggers a refusal.
+- With or without a leading UTF-8 byte-order mark, the git guard denies a non-object JSON value with
+  `Blocked by the destructive-git guard. Expected a JSON object [malformed hook input, failing closed]`.
+  It still allows an empty object (`{}`).
+- The Windows env guard counts each distinct short-looking name once, including input redirection
+  targets. A command with 64 such names stays within the cap. At 65 the refusal reason ends in
+  `[too many short-looking names to resolve, failing closed]`.
 - On a Windows checkout with `core.autocrlf=true` an operator could not regenerate the views or get
   a clean doctor, because both tools read file modes from the filesystem and built backslash paths
   that matched nothing. The fixes are under Changed.

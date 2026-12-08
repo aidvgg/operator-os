@@ -142,9 +142,9 @@ generated instruction views (`GEMINI.md`, `.github/copilot-instructions.md`) tha
 canonical files. `ai/AGENT_ROUTES.json` owns the routing; `scripts/sync-agent-adapters --write`
 generates `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, the daily-log workflow views,
 and one discovery adapter per skill under `.agents/skills/` and `.claude/skills/`; none of them is
-hand-edited, and `repo-doctor` blocks the commit if one drifts. Each adapter names its
-canonical `skills/<name>/SKILL.md`. Vendored adapters also point
-to the local corrections in `skills/VENDORED.md` to apply before following the upstream steps.
+hand-edited, and `repo-doctor` blocks the commit if one drifts. Each skill adapter tells the agent
+to read its canonical `skills/<name>/SKILL.md` in full. For vendored skills, `CLAUDE.md` directs the
+agent to read `skills/VENDORED.md` alongside the skill and apply the relevant local corrections.
 
 ## Requirements
 
