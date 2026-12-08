@@ -1,8 +1,8 @@
 name: Guard suite
 
 # The full guard suite takes minutes, so it runs only when the guard, its entry
-# points, its wiring or the suite itself changes. ci.yml runs the quick tier on
-# every push and pull request.
+# points, its wiring or either suite changes. ci.yml runs the quick tier and the
+# Windows guard fixtures on every push and pull request.
 on:
   push:
     branches: [main]
@@ -17,6 +17,7 @@ on:
       - ".codex/hooks.json"
       - ".grok/hooks/**"
       - "scripts/test-git-guard"
+      - "scripts/test-windows-guards"
       - ".github/workflows/guard-suite.yml"
   pull_request:
     branches: [main]
@@ -31,12 +32,15 @@ on:
       - ".codex/hooks.json"
       - ".grok/hooks/**"
       - "scripts/test-git-guard"
+      - "scripts/test-windows-guards"
       - ".github/workflows/guard-suite.yml"
 
 jobs:
   full-guard-suite:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      GUARD_SUITE_TIMINGS: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -46,3 +50,28 @@ jobs:
 
       - name: Run the full git guard suite
         run: ./scripts/test-git-guard
+
+      - name: Run Windows guard fixtures
+        run: ./scripts/test-windows-guards
+
+  # Extensionless scripts start through the interpreter, as in ci.yml's windows job.
+  full-guard-suite-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      GUARD_SUITE_TIMINGS: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Run the full git guard suite
+        run: python scripts/test-git-guard
+
+      - name: Run Windows guard fixtures
+        run: python scripts/test-windows-guards

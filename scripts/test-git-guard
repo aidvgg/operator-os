@@ -38,8 +38,10 @@ Exit 0 all green, 1 on any failure (each failure printed), 2 on wrong usage.
 """
 import json
 import os
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -74,6 +76,35 @@ ASSERTIONS = [0]
 def tick(count=1):
     """Count assertions as they run; main() prints the total."""
     ASSERTIONS[0] += count
+
+
+def can_symlink():
+    """Whether this user may create symbolic links (Windows needs a privilege or developer mode)."""
+    with tempfile.TemporaryDirectory(prefix="guard-link-probe-") as temp:
+        try:
+            os.symlink(temp, os.path.join(temp, "link"))
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+# What this system lacks, by capability rather than platform name. A family or case that
+# needs one is skipped here with its reason, and main() prints how many were skipped and why.
+CAN_FIFO = hasattr(os, "mkfifo")
+CAN_ALARM = hasattr(signal, "SIGALRM")
+CAN_SYMLINK = can_symlink()
+# The entry points keep bytecode only in a folder POSIX ownership vouches for; elsewhere none.
+POSIX_OWNERSHIP = hasattr(os, "getuid")
+NO_FIFO = "this system has no named pipes (os.mkfifo)"
+NO_ALARM = "this system has no alarm signal (signal.SIGALRM)"
+NO_SYMLINK = "this user may not create symbolic links"
+NO_DEV_PATHS = "this system's git cannot open /dev/stdin or the /dev/fd path of <(...)"
+SKIPS = {}
+
+
+def skip(what, reason):
+    """Record a family or case this system cannot run; main() prints the count and reasons."""
+    SKIPS.setdefault(reason, []).append(what)
 
 
 def pick(items, keep):
@@ -925,8 +956,8 @@ GIT_DENY.extend([
     'git -C /srv/example/repo add /srv/example/repo',
     'git -C /srv/example/repo add /srv/example',
     'git -C /srv/example/repo commit -m msg /srv/example/repo',
-    'git -C %s add ~' % os.path.join(USER_HOME, 'example-repo'),
-    'git -C %s add ~/example-repo' % os.path.join(USER_HOME, 'example-repo'),
+    'git -C %s add ~' % shlex.quote(os.path.join(USER_HOME, 'example-repo')),
+    'git -C %s add ~/example-repo' % shlex.quote(os.path.join(USER_HOME, 'example-repo')),
     'git checkout --pathspec-from-file=paths.txt',
     'git checkout --pathspec-from-file paths.txt',
     'git --config-env=remote.origin.push=PUSHSPEC push',
@@ -1374,6 +1405,9 @@ def check_symlink_loop(failures):
     """A link loop resolves to nothing and ends: the hop limit is what stops it, so the
     hook and the resolver run under a timeout here rather than hanging the suite if that
     limit ever goes."""
+    if not CAN_SYMLINK:
+        skip("check_symlink_loop", NO_SYMLINK)
+        return
     with tempfile.TemporaryDirectory(prefix="guard-loop-") as temp:
         first, second = os.path.join(temp, "loop-a"), os.path.join(temp, "loop-b")
         os.symlink(second, first)
@@ -1425,7 +1459,19 @@ def checkout_path_cases(temp):
         ("a name with no such path is a branch switch", shell("git checkout release"), False),
         ("-b whose start point is also a path", shell("git checkout -b fix docs"), False),
         ("switch to a branch named like a directory", shell("git switch docs"), False),
+        ("-C into the directory in its Git Bash spelling",
+         shell("git -C %s checkout notes.md" % git_bash_spelling(temp), cwd=ROOT), True),
+        ("cd into the directory in its Git Bash spelling",
+         shell("cd %s && git checkout notes.md" % git_bash_spelling(temp), cwd=ROOT), True),
     ]
+
+
+def git_bash_spelling(path):
+    """How Git Bash spells a Windows path (C:\\x\\y is /c/x/y); other paths as they are."""
+    drive, rest = os.path.splitdrive(path)
+    if len(drive) != 2 or drive[1] != ":":
+        return path
+    return "/" + drive[0].lower() + rest.replace("\\", "/")
 
 
 def check_checkout_paths(failures):
@@ -1739,7 +1785,7 @@ def check_config_bool_against_git(failures):
 
 def write_file(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "w", encoding="utf-8", newline="") as handle:  # the bytes given, on Windows too
         handle.write(text)
 
 
@@ -1764,10 +1810,9 @@ SWEEP_FIXTURE_PATHS = ("README.md", "knowledge/a.md", "outputs/b.md", ".claude/x
 
 
 def sweep_fixture(temp, git):
-    """A repo with a change to each SWEEP_FIXTURE_PATHS file and an untracked one."""
-    repo = os.path.join(temp, "sweep")
-    shutil.rmtree(repo, ignore_errors=True)
-    os.makedirs(repo)
+    """A repo with a change to each SWEEP_FIXTURE_PATHS file and an untracked one, in a new
+    folder each time (git's read-only objects outlast rmtree's ignore_errors on Windows)."""
+    repo = tempfile.mkdtemp(prefix="sweep-", dir=temp)
     git(["init", "-q", "."], repo)
     for path in SWEEP_FIXTURE_PATHS:
         write_file(os.path.join(repo, path), "base\n")
@@ -1904,18 +1949,19 @@ def check_config_sources_against_git(failures):
                    GIT_AUTHOR_EMAIL="fixture@example.invalid", GIT_COMMITTER_NAME="fixture",
                    GIT_COMMITTER_EMAIL="fixture@example.invalid")
         os.makedirs(env["HOME"])
-        template_base, base = os.path.join(temp, "template"), os.path.join(temp, "row")
+        template_base = os.path.join(temp, "template")
         try:
             config_source_fixture(template_base, git)
         except OSError as exc:
             tick()
             failures.append("real git config sources: could not run git: %s" % exc)
             return
-        for template, kind, harmless in pick(REAL_GIT_CONFIG_SOURCES, 6):
-            shutil.rmtree(base, ignore_errors=True)
+        for number, (template, kind, harmless) in enumerate(pick(REAL_GIT_CONFIG_SOURCES, 6)):
+            base = os.path.join(temp, "row-%d" % number)
             shutil.copytree(template_base, base, symlinks=True)
+            # The rows put cfg in bash unquoted, which reads a backslash as an escape.
             repo, remote, cfg = (os.path.join(base, "repo"), os.path.join(base, "remote.git"),
-                                 os.path.join(base, "cfg"))
+                                 os.path.join(base, "cfg").replace(os.sep, "/"))
             try:
                 before = git(["rev-list", "--count", "HEAD"], repo).stdout.strip()
                 command = template.format(cfg=cfg)
@@ -2182,10 +2228,24 @@ def check_work_loss_against_git(failures):
             tick()
             failures.append("work-loss real git: could not run git: %s" % exc)
             return
-        cfg = os.path.join(template, "cfg")
-        for template_command, kind, harmful in rows:
-            row = os.path.join(temp, "row")
-            shutil.rmtree(row, ignore_errors=True)
+        # The rows put cfg in bash unquoted, which reads a backslash as an escape.
+        cfg = os.path.join(template, "cfg").replace(os.sep, "/")
+        # A native Windows git cannot open bash's /dev/stdin or the /dev/fd path of <(...).
+        probe = subprocess.run(["bash", "-c", "printf x | git hash-object /dev/stdin && "
+                                "git hash-object <(printf x)"], cwd=temp, env=env,
+                               capture_output=True, text=True)
+        dev_paths = probe.returncode == 0
+        for number, (template_command, kind, harmful) in enumerate(rows):
+            if not dev_paths and re.search(r"/dev/stdin|(?<!<\s)<\(", template_command):
+                # Real git cannot show the harm here; the guard must still deny the row.
+                skip("check_work_loss_against_git: real git harm of %r" % template_command,
+                     NO_DEV_PATHS)
+                tick()
+                if harmful and not check_git_command(template_command, cwd=temp):
+                    failures.append("the guard allows %r, which loses work where git can read "
+                                    "it" % template_command)
+                continue
+            row = os.path.join(temp, "row-%d" % number)
             shutil.copytree(bases[kind], row, symlinks=True)
             repo = os.path.join(row, "repo")
             # A copy's files have new stat data; refresh the index so that
@@ -2229,7 +2289,10 @@ def check_work_loss_against_git(failures):
                             "is not set up the way it assumes" % kind)
 
 
-TIMING_LIMIT_SECONDS = 2.5
+# Set from hosted runners: the slowest case (the env heredoc) has used up to 2.73s of CPU on
+# ubuntu-latest; windows-latest is to be measured. 4.0 leaves 1.27s (46%) over that, and stays
+# well under the union's 7 second deadline. guard-suite.yml prints each case's time.
+TIMING_LIMIT_SECONDS = 4.0
 
 
 def timing_cases():
@@ -2272,6 +2335,8 @@ def check_timing(failures):
             result = (env_guard.check_env_command(command, project_root=ROOT, cwd=ROOT)
                       if guard == "env" else git_guard.check_git_command(command, cwd=ROOT))
             took = time.process_time() - started
+            if os.environ.get("GUARD_SUITE_TIMINGS"):
+                print("timing: %s used %.2fs of CPU" % (label, took))
             tick(2)
             if result:
                 failures.append("timing: %s should ALLOW but denied: %s"
@@ -2414,6 +2479,12 @@ def check_boot_plants(failures):
 
     def private_cache(base, name):
         private = os.path.join(base, "operator-os", "pycache")
+        if not POSIX_OWNERSHIP:
+            tick()
+            if os.path.lexists(private):
+                failures.append("boot: %s should keep no bytecode cache where POSIX ownership "
+                                "cannot vouch for one, but made %s" % (name, private))
+            return
         compiled = [os.path.join(top, file) for top, _dirs, files in os.walk(private)
                     for file in files if os.path.basename(top) == "agent_guards"
                     and file == "git.%s.pyc" % sys.implementation.cache_tag]
@@ -2426,21 +2497,25 @@ def check_boot_plants(failures):
 
     for hook, payload in BOOT_CALLS:
         name = os.path.basename(hook)
-        with tempfile.TemporaryDirectory(prefix="guard-boot-") as temp:
-            clone, entry = boot_tree(temp, hook)
-            package = os.path.join(clone, "scripts", "lib", "agent_guards")
-            pipes, home = plant_pipes(package), os.path.join(temp, "home")
-            verdict, took = boot_verdict(entry, payload, clone, boot_env(home))
-            tick(2)
-            if verdict != "deny":
-                failures.append("boot: %s should DENY with a pipe planted as every guard module's "
-                                "cached bytecode, but %s after %.1fs" % (name, verdict, took))
-            cache = os.path.join(package, "__pycache__")
-            found = sorted(os.listdir(cache))
-            if found != pipes or not all(stat.S_ISFIFO(os.lstat(os.path.join(cache, pipe)).st_mode)
-                                         for pipe in found):
-                failures.append("boot: %s changed the clone's __pycache__: %s" % (name, found))
-            private_cache(os.path.join(home, ".cache"), name)
+        if not CAN_FIFO:
+            skip("check_boot_plants: %s with pipes planted as its bytecode" % name, NO_FIFO)
+        else:
+            with tempfile.TemporaryDirectory(prefix="guard-boot-") as temp:
+                clone, entry = boot_tree(temp, hook)
+                package = os.path.join(clone, "scripts", "lib", "agent_guards")
+                pipes, home = plant_pipes(package), os.path.join(temp, "home")
+                verdict, took = boot_verdict(entry, payload, clone, boot_env(home))
+                tick(2)
+                if verdict != "deny":
+                    failures.append("boot: %s should DENY with a pipe planted as every guard "
+                                    "module's cached bytecode, but %s after %.1fs"
+                                    % (name, verdict, took))
+                cache = os.path.join(package, "__pycache__")
+                found = sorted(os.listdir(cache))
+                if found != pipes or not all(stat.S_ISFIFO(os.lstat(os.path.join(cache, pipe)).st_mode)
+                                             for pipe in found):
+                    failures.append("boot: %s changed the clone's __pycache__: %s" % (name, found))
+                private_cache(os.path.join(home, ".cache"), name)
         with tempfile.TemporaryDirectory(prefix="guard-boot-") as temp:
             clone, entry = boot_tree(temp, hook)
             marks, shadow = os.path.join(temp, "marks"), os.path.join(temp, "site", "agent_guards")
@@ -2458,21 +2533,25 @@ def check_boot_plants(failures):
             if os.listdir(marks):
                 failures.append("boot: %s ran planted modules in place of real ones: %s"
                                 % (name, sorted(os.listdir(marks))))
-        with tempfile.TemporaryDirectory(prefix="guard-boot-") as temp:
-            clone, entry = boot_tree(temp, hook)
-            home, elsewhere = os.path.join(temp, "home"), os.path.join(temp, "elsewhere")
-            os.makedirs(os.path.join(home, ".cache", "operator-os"))
-            os.mkdir(elsewhere)
-            os.symlink(elsewhere, os.path.join(home, ".cache", "operator-os", "pycache"))
-            plant_pipes(os.path.join(clone, "scripts", "lib", "agent_guards"))
-            verdict, took = boot_verdict(entry, payload, clone, boot_env(home))
-            tick(2)
-            if verdict != "deny":
-                failures.append("boot: %s should DENY with the cache off, but %s after %.1fs"
-                                % (name, verdict, took))
-            if os.listdir(elsewhere):
-                failures.append("boot: %s wrote bytecode through a link where its cache belongs"
-                                % name)
+        if not (CAN_FIFO and CAN_SYMLINK):
+            skip("check_boot_plants: %s with a link where its cache belongs" % name,
+                 NO_FIFO if not CAN_FIFO else NO_SYMLINK)
+        else:
+            with tempfile.TemporaryDirectory(prefix="guard-boot-") as temp:
+                clone, entry = boot_tree(temp, hook)
+                home, elsewhere = os.path.join(temp, "home"), os.path.join(temp, "elsewhere")
+                os.makedirs(os.path.join(home, ".cache", "operator-os"))
+                os.mkdir(elsewhere)
+                os.symlink(elsewhere, os.path.join(home, ".cache", "operator-os", "pycache"))
+                plant_pipes(os.path.join(clone, "scripts", "lib", "agent_guards"))
+                verdict, took = boot_verdict(entry, payload, clone, boot_env(home))
+                tick(2)
+                if verdict != "deny":
+                    failures.append("boot: %s should DENY with the cache off, but %s after %.1fs"
+                                    % (name, verdict, took))
+                if os.listdir(elsewhere):
+                    failures.append("boot: %s wrote bytecode through a link where its cache "
+                                    "belongs" % name)
         with tempfile.TemporaryDirectory(prefix="guard-boot-") as temp:
             clone, entry = boot_tree(temp, hook)
             xdg = os.path.join(temp, "xdg")
@@ -2549,16 +2628,20 @@ def fixture_guard_tree(temp):
     work = os.path.join(temp, "work")
     os.mkdir(work)
     write_file(os.path.join(work, "notes.md"), "ordinary file\n")
-    os.symlink(secret, os.path.join(work, "leak"))
-    os.symlink("leak", os.path.join(work, "leak-again"))
-    os.symlink(os.path.relpath(secret, work), os.path.join(work, "relative-leak"))
-    os.symlink(clone, os.path.join(work, "vault-link"))
-    os.symlink("notes.md", os.path.join(work, "notes-link"))
+    if CAN_SYMLINK:  # where links cannot be made, callers skip the rows that use them
+        os.symlink(secret, os.path.join(work, "leak"))
+        os.symlink("leak", os.path.join(work, "leak-again"))
+        os.symlink(os.path.relpath(secret, work), os.path.join(work, "relative-leak"))
+        os.symlink(clone, os.path.join(work, "vault-link"))
+        os.symlink("notes.md", os.path.join(work, "notes-link"))
     return clone, cli, work, hooks, secret
 
 
 def check_symlink_targets(failures):
     """Existing symlinks and glob prefixes resolve through hook and library."""
+    if not CAN_SYMLINK:
+        skip("check_symlink_targets", NO_SYMLINK)
+        return
     guard_lib()
     from agent_guards import env as guard
     saved = guard.PROTECTED_BASENAMES
@@ -2625,6 +2708,11 @@ def check_cli_cwd(failures):
             (["git", "--command", "git checkout notes.md"], clone, git_hook,
              "git checkout notes.md", clone, False),
         ]
+        if not CAN_SYMLINK:
+            for index, row in enumerate(rows):
+                if "leak" in row[3]:
+                    skip("check_cli_cwd: row %d, a read through a link" % index, NO_SYMLINK)
+            rows = [row for row in rows if "leak" not in row[3]]
         for args, cwd, hook, command, envelope_cwd, denied in pick(rows, 4):
             proc = subprocess.run([sys.executable, cli] + args, cwd=cwd,
                                   capture_output=True, text=True, env=GUARD_ENV)
@@ -2665,22 +2753,25 @@ def check_entry_boot(failures):
 
     for name in ("agent-guard", "agent-mutate", "agent-apply-inbox"):
         entrypoint = os.path.join(ROOT, "scripts", name)
-        with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
-            clone, entry = boot_tree(temp, entrypoint)
-            package = os.path.join(clone, "scripts", "lib", "agent_guards")
-            pipes = plant_pipes(package)
-            home = os.path.join(temp, "home")
-            tick(3)
-            if not help_result(entry, clone, boot_env(home)):
-                failures.append("entry boot: %s --help failed or hung on bytecode FIFOs" % name)
-            cache = os.path.join(package, "__pycache__")
-            found = sorted(os.listdir(cache))
-            if found != pipes or not all(stat.S_ISFIFO(os.lstat(os.path.join(cache, p)).st_mode)
-                                         for p in found):
-                failures.append("entry boot: %s changed the planted FIFOs" % name)
-            private = os.path.join(home, ".cache", "operator-os", "pycache")
-            if not os.path.isdir(private) or stat.S_IMODE(os.lstat(private).st_mode) != 0o700:
-                failures.append("entry boot: %s did not use a private 0700 cache" % name)
+        if not CAN_FIFO:
+            skip("check_entry_boot: %s with bytecode FIFOs" % name, NO_FIFO)
+        else:
+            with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
+                clone, entry = boot_tree(temp, entrypoint)
+                package = os.path.join(clone, "scripts", "lib", "agent_guards")
+                pipes = plant_pipes(package)
+                home = os.path.join(temp, "home")
+                tick(3)
+                if not help_result(entry, clone, boot_env(home)):
+                    failures.append("entry boot: %s --help failed or hung on bytecode FIFOs" % name)
+                cache = os.path.join(package, "__pycache__")
+                found = sorted(os.listdir(cache))
+                if found != pipes or not all(stat.S_ISFIFO(os.lstat(os.path.join(cache, p)).st_mode)
+                                             for p in found):
+                    failures.append("entry boot: %s changed the planted FIFOs" % name)
+                private = os.path.join(home, ".cache", "operator-os", "pycache")
+                if not os.path.isdir(private) or stat.S_IMODE(os.lstat(private).st_mode) != 0o700:
+                    failures.append("entry boot: %s did not use a private 0700 cache" % name)
         with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
             clone, entry = boot_tree(temp, entrypoint)
             marks, shadow = os.path.join(temp, "marks"), os.path.join(temp, "site", "agent_guards")
@@ -2695,18 +2786,27 @@ def check_entry_boot(failures):
                 failures.append("entry boot: %s --help failed with import decoys" % name)
             if os.listdir(marks):
                 failures.append("entry boot: %s executed planted modules: %s" % (name, os.listdir(marks)))
-        with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
-            clone, entry = boot_tree(temp, entrypoint)
-            home, elsewhere = os.path.join(temp, "home"), os.path.join(temp, "elsewhere")
-            os.makedirs(os.path.join(home, ".cache", "operator-os"))
-            os.mkdir(elsewhere)
-            os.symlink(elsewhere, os.path.join(home, ".cache", "operator-os", "pycache"))
-            plant_pipes(os.path.join(clone, "scripts", "lib", "agent_guards"))
-            tick(2)
-            if not help_result(entry, clone, boot_env(home)):
-                failures.append("entry boot: %s --help failed with a linked cache" % name)
-            if os.listdir(elsewhere):
-                failures.append("entry boot: %s wrote through the linked cache" % name)
+            if not POSIX_OWNERSHIP:
+                tick()
+                if os.path.lexists(os.path.join(temp, "home", ".cache", "operator-os")):
+                    failures.append("entry boot: %s kept a bytecode cache where POSIX ownership "
+                                    "cannot vouch for one" % name)
+        if not (CAN_FIFO and CAN_SYMLINK):
+            skip("check_entry_boot: %s with a linked cache" % name,
+                 NO_FIFO if not CAN_FIFO else NO_SYMLINK)
+        else:
+            with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
+                clone, entry = boot_tree(temp, entrypoint)
+                home, elsewhere = os.path.join(temp, "home"), os.path.join(temp, "elsewhere")
+                os.makedirs(os.path.join(home, ".cache", "operator-os"))
+                os.mkdir(elsewhere)
+                os.symlink(elsewhere, os.path.join(home, ".cache", "operator-os", "pycache"))
+                plant_pipes(os.path.join(clone, "scripts", "lib", "agent_guards"))
+                tick(2)
+                if not help_result(entry, clone, boot_env(home)):
+                    failures.append("entry boot: %s --help failed with a linked cache" % name)
+                if os.listdir(elsewhere):
+                    failures.append("entry boot: %s wrote through the linked cache" % name)
         with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
             clone, entry = boot_tree(temp, entrypoint)
             write_file(os.path.join(clone, "scripts", "lib", "agent_guards", "__init__.py"),
@@ -2810,49 +2910,52 @@ def check_pathspec_files(failures):
                 expect("indeterminate list", "git " + verb + " --pathspec-from-file="
                        + shlex.quote(source), True, (GIT_HOOK,), "pathspec file")
         fifo = os.path.join(temp, "pipe")
-        os.mkfifo(fifo)
-        expect("nonblocking list validation", "git add --pathspec-from-file=" + fifo,
-               True, (GIT_HOOK,), "pathspec file")
+        if CAN_FIFO:
+            os.mkfifo(fifo)
+            expect("nonblocking list validation", "git add --pathspec-from-file=" + shlex.quote(fifo),
+                   True, (GIT_HOOK,), "pathspec file")
+        else:
+            skip("check_pathspec_files: a named pipe as the pathspec file", NO_FIFO)
         write_file(paths, "scripts/agent-guard\n")
         for producer in ("printf '.\\n' > ", "git diff --name-only > ",
                          "printf '.\\n' | tee ", "git diff --name-only --output="):
             expect("list changed before consumption", producer + shlex.quote(paths)
                    + "; git add --pathspec-from-file=" + shlex.quote(paths),
                    True, (GIT_HOOK,), "pathspec file")
-        for mutator in ("sed -i.bak s,scripts/agent-guard,., " + paths,
-                        "cp /tmp/sweep-list " + paths, "mv /tmp/sweep-list " + paths,
-                        "python3 /tmp/rewrite-list.py " + paths):
+        for mutator in ("sed -i.bak s,scripts/agent-guard,., " + shlex.quote(paths),
+                        "cp /tmp/sweep-list " + shlex.quote(paths), "mv /tmp/sweep-list " + shlex.quote(paths),
+                        "python3 /tmp/rewrite-list.py " + shlex.quote(paths)):
             expect("unvalidated list writer", mutator + "; git add --pathspec-from-file="
-                   + paths, True, (GIT_HOOK,), "pathspec file")
-        for producer in ("git status", "git log -1 --format=. --output=" + paths,
-                         "git show --format=. --no-patch --output=" + paths,
+                   + shlex.quote(paths), True, (GIT_HOOK,), "pathspec file")
+        for producer in ("git status", "git log -1 --format=. --output=" + shlex.quote(paths),
+                         "git show --format=. --no-patch --output=" + shlex.quote(paths),
                          "git -c core.pager='cp /tmp/sweep-list " + paths + "' --paginate log"):
             expect("path list uses an isolated command", producer
-                   + "; git add --pathspec-from-file=" + paths, True, (GIT_HOOK,), "pathspec file")
-        for command in ('DUMMY="$(cp /tmp/sweep-list ' + paths + ')" git add --pathspec-from-file=' + paths,
-                        'git add --pathspec-from-file=' + paths + ' <<< "$(cp /tmp/sweep-list ' + paths + ')"',
-                        'git add --pathspec-from-file=' + paths + ' <<EOF\n$(cp /tmp/sweep-list ' + paths + ')\nEOF'):
+                   + "; git add --pathspec-from-file=" + shlex.quote(paths), True, (GIT_HOOK,), "pathspec file")
+        for command in ('DUMMY="$(cp /tmp/sweep-list ' + shlex.quote(paths) + ')" git add --pathspec-from-file=' + shlex.quote(paths),
+                        'git add --pathspec-from-file=' + shlex.quote(paths) + ' <<< "$(cp /tmp/sweep-list ' + shlex.quote(paths) + ')"',
+                        'git add --pathspec-from-file=' + shlex.quote(paths) + ' <<EOF\n$(cp /tmp/sweep-list ' + shlex.quote(paths) + ')\nEOF'):
             expect("list changed by expansion", command, True, (GIT_HOOK,), "pathspec file")
         expect("literal assignment cannot change list", "DUMMY='$(cp /tmp/sweep-list "
-               + paths + ")' git add --pathspec-from-file=" + paths)
+               + paths + ")' git add --pathspec-from-file=" + shlex.quote(paths))
         for prefix in ("git -c core.pager='cp /tmp/sweep-list " + paths + "' --paginate",
                        "git -c pager.add=true", "git -p", "git --config-env=core.pager=PAGER",
                        "GIT_CONFIG_GLOBAL=/tmp/pager.cfg git",
                        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=pager.add GIT_CONFIG_VALUE_0=true git"):
             expect("runtime config cannot rewrite list", prefix + " add --pathspec-from-file="
-                   + paths, True, (GIT_HOOK,), "pathspec file")
-        expect("no-pager list", "git --no-pager add --pathspec-from-file=" + paths)
+                   + shlex.quote(paths), True, (GIT_HOOK,), "pathspec file")
+        expect("no-pager list", "git --no-pager add --pathspec-from-file=" + shlex.quote(paths))
         nul_paths = os.path.join(temp, "nul-paths.txt")
         write_file(nul_paths, "scripts/agent-guard\x00scripts/lib/agent_guards/git.py\x00")
-        expect("NUL literal list", "git add --pathspec-file-nul --pathspec-from-file=" + nul_paths)
+        expect("NUL literal list", "git add --pathspec-file-nul --pathspec-from-file=" + shlex.quote(nul_paths))
         crlf_paths = os.path.join(temp, "crlf-paths.txt")
         write_file(crlf_paths, "scripts/agent-guard\r\n")
-        expect("CRLF literal list", "git rm --pathspec-from-file=" + crlf_paths)
+        expect("CRLF literal list", "git rm --pathspec-from-file=" + shlex.quote(crlf_paths))
         for command in (
                 "git add -u -- scripts/agent-guard", "git add -u scripts/agent-guard",
                 "git add --update -- scripts/agent-guard", "git add --update scripts/agent-guard",
                 "git stage -u scripts/agent-guard",
-                "git add -u --pathspec-from-file=" + paths,
+                "git add -u --pathspec-from-file=" + shlex.quote(paths),
                 "git --literal-pathspecs add '*.md'", "git --literal-pathspecs rm '*.md'",
                 "git --literal-pathspecs add ':!scripts'", "git --noglob-pathspecs add '*.md'",
                 "git --no-literal-pathspecs --literal-pathspecs add '*.md'",
@@ -3638,6 +3741,10 @@ def check_slow_payloads(failures):
 def check_union_legacy_deadline(failures):
     """The union's deadline covers the old checks too: a stuck one denies on time and leaves
     no alarm or handler behind, and a caller's own timer is restored."""
+    if not CAN_ALARM:
+        # There a stuck old check is stopped by bounded's worker: a check_union_failures row.
+        skip("check_union_legacy_deadline", NO_ALARM)
+        return
     tick()
     with tempfile.TemporaryDirectory(prefix="guard-union-legacy-timeout-") as temp:
         clone, _ = boot_tree(temp, ENV_HOOK)
@@ -4051,7 +4158,11 @@ def main(argv=None):
     print("union property: %d inputs judged by the old checks, %d of them denied there and "
           "compared; %d allow expectations converted to deny" % (
               len(UNION_INPUTS), len(UNION_COMPARED), len(UNION_CONVERSIONS)))
-    report = os.environ.get("GUARD_CONVERSIONS_REPORT")
+    skipped = sum(len(items) for items in SKIPS.values())
+    print("skipped on this system: %d families or cases%s" % (skipped, ":" if skipped else ""))
+    for reason, items in sorted(SKIPS.items()):
+        print("  %d because %s: %s" % (len(items), reason, "; ".join(items)))
+    report =os.environ.get("GUARD_CONVERSIONS_REPORT")
     if report:
         with open(report, "w", encoding="utf-8") as handle:
             json.dump({"assertions": UNION_CONVERSION_CHECKS,

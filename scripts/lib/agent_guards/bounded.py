@@ -79,12 +79,18 @@ evaluate_git_envelope = _entry("evaluate_git_envelope")
 
 
 def _worker(name, args, kwargs):
-    code = ("import sys; sys.path.insert(0, sys.argv[1]); "
+    # The package loads by its path, as the entry points load it: its folder never goes on
+    # sys.path, where a module planted beside the package would stand in for a standard one.
+    code = ("import importlib.util, os, sys; folder = sys.argv[1]; "
+            "spec = importlib.util.spec_from_file_location('agent_guards', "
+            "os.path.join(folder, '__init__.py'), submodule_search_locations=[folder]); "
+            "sys.modules['agent_guards'] = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(sys.modules['agent_guards']); "
             "from agent_guards.bounded import _worker_main; _worker_main()")
-    lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    package = os.path.dirname(os.path.abspath(__file__))
     secret = secrets.token_hex(32)
     result = subprocess.run(
-        [sys.executable, "-I", "-B", "-c", code, lib],
+        [sys.executable, "-I", "-B", "-c", code, package],
         input=json.dumps([secret, name, list(args), kwargs], default=os.fspath),
         capture_output=True, text=True, timeout=WORKER_TIMEOUT_SECONDS,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

@@ -119,8 +119,8 @@ jobs:
   # and test-ledger-index also run only on Linux, along with the Python and Node syntax checks.
   windows:
     runs-on: windows-latest
-    # The guard suite takes about a minute and the adapter suite about a minute and a half on a
-    # desktop; hosted runners are slower, so leave room.
+    # The guard suite's quick tier takes about two and a half minutes and the adapter suite about
+    # a minute and a half on a desktop; hosted runners are slower, so leave room.
     timeout-minutes: 30
     defaults:
       run:
@@ -138,8 +138,8 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Run git guard fixtures
-        run: python scripts/test-git-guard
+      - name: Run git guard fixtures (quick tier; guard-suite.yml runs the full suite)
+        run: python scripts/test-git-guard --quick
 
       - name: Run Windows guard fixtures
         run: python scripts/test-windows-guards

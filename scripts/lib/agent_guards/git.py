@@ -570,11 +570,17 @@ def pattern_parts(pattern, where):
     below the top; an absolute one is read below the deepest directory it
     shares with the working directory, which may be the top."""
     path = canonical(pattern)
-    if path.startswith("/"):
+    anchored = path.startswith("/")
+    if os.name == "nt" and (anchored or os.path.splitdrive(pattern)[0]):
         if not where:
             return None
-        mine = [part for part in path.split("/") if part]
-        held = [part for part in os.path.normpath(where).split("/") if part]
+        # Read as change_dir reads a folder: on where's drive unless it names its own.
+        path, anchored = os.path.normpath(os.path.join(where, pattern)), True
+    if anchored:
+        if not where:
+            return None
+        mine = [part for part in path.replace(os.sep, "/").split("/") if part]
+        held = [part for part in os.path.normpath(where).replace(os.sep, "/").split("/") if part]
         shared = 0
         while (shared < min(len(mine), len(held))
                and mine[shared].casefold() == held[shared].casefold()):
@@ -601,16 +607,24 @@ def sweeps_tree(arg, where, mode=""):
     magic, pattern = (frozenset(), arg) if mode == "literal" else pathspec_magic(arg)
     if magic is None or "exclude" in magic:
         return False
+    readings = [pattern]
     if pattern.startswith("~"):
-        pattern = os.path.expanduser(pattern)
-    parts = pattern_parts(pattern, where)
-    if parts is None:
-        return False
-    if not parts:
-        return True
-    if "literal" in magic or mode == "literal" or (mode == "noglob" and "glob" not in magic):
-        return False
-    return parts[0][:1] in GLOB_CHARS or all(SWEEP_PART.fullmatch(part) for part in parts)
+        readings = [os.path.expanduser(pattern)]
+        # Python reads ~ on Windows from the user profile, Git Bash from HOME: judge both.
+        home = os.environ.get("HOME")
+        if os.name == "nt" and home and pattern.split("/", 1)[0] == "~":
+            readings.append(home + pattern[1:])
+    for reading in readings:
+        parts = pattern_parts(reading, where)
+        if parts is None:
+            continue
+        if not parts:
+            return True
+        if "literal" in magic or mode == "literal" or (mode == "noglob" and "glob" not in magic):
+            continue
+        if parts[0][:1] in GLOB_CHARS or all(SWEEP_PART.fullmatch(part) for part in parts):
+            return True
+    return False
 
 
 def excludes_only(args, mode=""):
@@ -639,7 +653,8 @@ def pathspec_file_hit(parsed, where, label):
         if check_env_tool("Read", {"file_path": path}, cwd=where):
             return deny(label, "cannot read a protected pathspec file.")
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            # Windows has no O_NONBLOCK; opening a pipe there does not wait, and fstat refuses it.
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(fd, "rb") as handle:
                 info = os.fstat(handle.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_size > PATHSPEC_FILE_LIMIT:
@@ -1214,6 +1229,8 @@ def file_key(word, where):
     path = os.path.expanduser(word)
     if path.startswith("/dev/"):
         return None
+    if os.name == "nt" and where:  # resolved as change_dir resolves a folder, drive and all
+        return os.path.normpath(os.path.join(where, path)).replace(os.sep, "/")
     if path.startswith("/"):
         return posixpath.normpath(path)
     if where:
@@ -2100,6 +2117,25 @@ def current_dir():
         return None
 
 
+# A word that starts like a Windows path: a drive with a backslash (C:\x, which
+# bash reads unquoted as C:x but a native shell keeps), or a Git Bash drive
+# (/c/x and /cygdrive/c/x name C:/x there).
+WINDOWS_PATH_WORD = re.compile(r"(?:^|(?<=[\s;&|()<>=]))(?:[A-Za-z]:\\|/(?:cygdrive/)?[A-Za-z]"
+                               r"(?=[/\s;&|()<>]|$))[^\s'\"`$;&|()<>]*")
+GIT_BASH_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/|$)")
+
+
+def windows_reading(command):
+    """On Windows, the command with each Windows path word quoted as that system
+    reads it, or None when there is none. It is judged after the command itself,
+    so it only adds denials."""
+    if os.name != "nt":
+        return None
+    reading = WINDOWS_PATH_WORD.sub(
+        lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", command)
+    return reading if reading != command else None
+
+
 def check_git_command(command, cwd=None):
     """Return GuardDeny if command hits a denied git class, else None.
 
@@ -2111,15 +2147,21 @@ def check_git_command(command, cwd=None):
         return None
     _BUDGET["deadline"] = time.monotonic() + TIME_BUDGET_SECONDS
     try:
-        scan = Scan()
-        # A patch file is judged against the files a working diff went to once
-        # every text in the command is read (see rule_apply).
         where = cwd if cwd else current_dir()
-        for candidate in code_sink_texts(command, where)[0]:
-            hit = analyze(candidate, where, 0, scan=scan)
+        for text in (command, windows_reading(command)):
+            if text is None:
+                continue
+            # A patch file is judged against the files a working diff went to once
+            # every text in the command is read (see rule_apply).
+            scan = Scan()
+            for candidate in code_sink_texts(text, where)[0]:
+                hit = analyze(candidate, where, 0, scan=scan)
+                if hit:
+                    return hit
+            hit = analyze(text, where, 0, scan=scan) or scan.late_hit()
             if hit:
                 return hit
-        return analyze(command, where, 0, scan=scan) or scan.late_hit()
+        return None
     except TooLarge:
         return fail_closed(TOO_LARGE)
     except Exception:
