@@ -127,7 +127,8 @@ def parse(argv: list[str]) -> tuple[str, int, str] | None:
 
 
 def main(argv: list[str]) -> int:
-    warn_invalid_budget()
+    if decision().get("decision") != "declined":  # a declined record keeps every session start silent
+        warn_invalid_budget()
     parsed = parse(argv)
     if not parsed:
         print(__doc__, file=sys.stderr)

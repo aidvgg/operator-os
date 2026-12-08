@@ -397,6 +397,22 @@ class InstallLocBudgetTests(unittest.TestCase):
                 self.assertIn("LOC_BUDGET", result.stderr)
                 self.assertIn("ignored", result.stderr)
 
+    def test_a_declined_record_stays_silent_whatever_line_budget_holds(self) -> None:
+        entry = SCRIPT.resolve().parents[3] / "scripts" / "loc-budget-ensure"
+        for decision, value in ((None, "0"), (None, "abc"), ("declined", "0"), ("declined", "abc"), ("approved", "0")):
+            with self.subTest(decision=decision, value=value):
+                self.record.unlink(missing_ok=True)
+                if decision:
+                    self.decide(decision)
+                self.env["LOC_BUDGET"] = value
+                result = subprocess.run(["python3", str(entry)], capture_output=True, text=True, env=self.env, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if decision == "declined":
+                    self.assertEqual((result.stdout, result.stderr), ("", ""))
+                else:
+                    self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                    self.assertIn(f"LOC_BUDGET={value!r} ignored", result.stderr)
+
     def test_approve_takes_ascii_digits_and_by_needs_a_name(self) -> None:
         refused = (
             ("--approve", chr(0x663)), ("--approve", "3", "--by"), ("--approve", "3", "--by", ""),

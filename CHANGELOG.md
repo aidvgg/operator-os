@@ -126,7 +126,8 @@ section 7, Upgrades.
   never ran. `install_loc_budget.py` with no argument now runs the ensure step instead of
   installing unconditionally. The default session limit is the approved number, or 300 without an
   approval. A positive `LOC_BUDGET` of up to nine ASCII digits overrides that default. An invalid
-  value prints one warning and the checker uses the default. The printed approval command and hook
+  value prints one warning, none from the installer under a declined record, and the checker uses
+  the default. The printed approval command and hook
   commands work in Git Bash and Windows PowerShell with an apostrophe in the checkout path.
   Repeating ensure keeps one hook per event on a fresh installation. A Claude rule path containing
   a space gets a sentence in place of the old `@` pointer. With neither host folder present,
@@ -221,7 +222,7 @@ section 7, Upgrades.
 ### Fixed
 
 - Replacing a line budget decision keeps the first record in
-  `knowledge/ops/loc-budget.json.bak-loc-budget`. If the record write fails, the installer keeps
+  `knowledge/ops/loc-budget.json.bak-loc-budget`, which git ignores. If the record write fails, the installer keeps
   the old decision, prints `could not record the line budget in <path>: <error>` and exits 1.
 - `loc_budget.py check --base <commit>` measures the working tree from the specified commit
   using the approved line budget. It prints the resolved commit's full hash. An invalid commit

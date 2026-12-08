@@ -107,7 +107,7 @@ jobs:
   # Python scripts through the interpreter and checks executable modes in the Git index.
   # Repository Git hooks run during local commits and pushes.
   # The full test-read-context and test-doctor-start-cache suites create symlinks. The cache
-  # also uses POSIX ownership. Linux runs both. test-agent-mutate needs Unix terminals.
+  # also uses POSIX ownership. Linux runs both; Windows runs only the reader's junction test. test-agent-mutate needs Unix terminals.
   # test-artifact-receipt, test-extract-pdf-text, test-transcribe-media, test-scan-transcript-loops
   # and test-invoice-arithmetic start an extensionless script or a shell stub as a program.
   # test-funnel also starts an extensionless program and uses openpyxl for workbook fixtures.
@@ -171,3 +171,6 @@ jobs:
             grep -q '"end_marker": "END_CONTEXT_PAGE"' "$RUNNER_TEMP/page.json"
             echo "read-context page ok: $target"
           done
+
+      - name: Run the read-context junction fixture
+        run: env -u PYTHONUTF8 python scripts/test-read-context ReaderTests.test_refuses_junction_in_parent_path
