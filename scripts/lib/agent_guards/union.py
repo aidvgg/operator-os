@@ -1,11 +1,13 @@
 """Legacy-first union of the old checks (legacy_git, legacy_env) and the bounded
 command parser (git, env): the old check's deny is returned with its own text,
-the parser runs only when it allows, and an expiry or error refuses.
+a command over the size cap that the old check allows is refused as too large,
+the parser runs only on what is left, and an expiry or error refuses.
 
 Callers enter through bounded.py (the package's exported functions). Where there
-is an alarm signal the deadline below bounds a call in process; where there is
-none the union runs inside bounded's worker, which its parent kills at the
-deadline."""
+is an alarm signal the deadline below bounds both halves in process; where there
+is none the union runs inside bounded's worker, which its parent kills at the
+deadline. check_env_tool takes one more keyword, legacy_cwd: when given, the old
+check judges a relative path field from it, while the parser keeps cwd."""
 import signal
 import time
 from contextlib import contextmanager, nullcontext
@@ -13,7 +15,8 @@ from contextlib import contextmanager, nullcontext
 from . import env, git, legacy_env, legacy_git
 from .common import GuardDeny, envelope_tool
 
-PORT_TIMEOUT_SECONDS = 7.0
+DEADLINE_SECONDS = 7.0
+MAX_COMMAND_CHARACTERS = 262144
 GIT_FAILURE_REASON = (
     "Blocked by the destructive-git guard, which failed closed: it could not "
     "confirm the tool call is safe, so it denied WITHOUT matching a denied git "
@@ -30,14 +33,14 @@ def _expired(_signum, _frame):
 
 
 @contextmanager
-def port_deadline():
+def deadline():
     """Interrupt union evaluation on the main thread and restore the caller's timer."""
     handler = signal.getsignal(signal.SIGALRM)
     previous, interval = signal.getitimer(signal.ITIMER_REAL)
     started = time.monotonic()
     signal.signal(signal.SIGALRM, _expired)
     try:
-        limit = min(PORT_TIMEOUT_SECONDS, previous) if previous else PORT_TIMEOUT_SECONDS
+        limit = min(DEADLINE_SECONDS, previous) if previous else DEADLINE_SECONDS
         signal.setitimer(signal.ITIMER_REAL, limit)
         yield
     finally:
@@ -48,7 +51,7 @@ def port_deadline():
                              max(0.000001, previous - (time.monotonic() - started)), interval)
 
 
-def _union(legacy, port, name, failure_reason, legacy_arity=None):
+def _union(legacy, parser, name, failure_reason, legacy_arity=None):
     def evaluate(*args, **kwargs):
         try:
             if name in ("check_git_command", "check_env_command"):
@@ -63,16 +66,21 @@ def _union(legacy, port, name, failure_reason, legacy_arity=None):
                 command = (tool_input.get("command") if isinstance(tool_input, dict)
                            and isinstance(tool_name, str)
                            and tool_name.strip().lower() not in legacy_git.PATCH_TOOLS else None)
-            if isinstance(command, str) and len(command) > 262144:
-                raise EvaluationExpired()
             legacy_kwargs = dict(kwargs)
             legacy_args = args
+            if name == "check_env_tool" and "legacy_cwd" in kwargs:
+                legacy_kwargs["cwd"] = legacy_kwargs.pop("legacy_cwd")
+                del kwargs["legacy_cwd"]
             if legacy_arity is not None:
                 legacy_kwargs.pop("cwd", None)
                 legacy_args = args[:legacy_arity]
-            with port_deadline() if hasattr(signal, "SIGALRM") else nullcontext():
+            with deadline() if hasattr(signal, "SIGALRM") else nullcontext():
                 denied = getattr(legacy, name)(*legacy_args, **legacy_kwargs)
-                return denied if denied else getattr(port, name)(*args, **kwargs)
+                if denied:
+                    return denied
+                if isinstance(command, str) and len(command) > MAX_COMMAND_CHARACTERS:
+                    raise EvaluationExpired()
+                return getattr(parser, name)(*args, **kwargs)
         except EvaluationExpired:
             detail = "too large to check in time; split the command"
         except Exception:

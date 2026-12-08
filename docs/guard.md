@@ -42,9 +42,7 @@ Each guarded call goes through these steps, in order.
    Hook input must be strict UTF-8 JSON; one leading byte-order mark is dropped, because a Windows
    PowerShell pipe can add one. An envelope that is not an object, or that has no tool input, is
    refused by both hooks. So is a git command that is neither a string nor a list of strings.
-2. **Check the size.** A command over 262,144 characters is refused as too large to check in time,
-   with a reason that says to split it.
-3. **The earlier checks run first.** These are the released text-matching checks, kept word for
+2. **The earlier checks run first.** These are the released text-matching checks, kept word for
    word, with their Windows readings. On Windows the env check also reads Git Bash drive paths
    (`/c/...`, any drive letter in either case) and Cygwin drive spellings, first as POSIX paths from
    the Git Bash root and then as drive paths. It resolves a protected file's 8.3 short name to its
@@ -53,9 +51,14 @@ Each guarded call goes through these steps, in order.
    backslash as a literal separator, scans both readings of `~` (the `HOME` variable and Python's
    home lookup), and resolves drive-anchored globs like absolute ones. These readings only add
    refusals. When the earlier checks refuse, their refusal is the answer and its text is unchanged,
-   so notes and bot handling written against those texts stay true.
-4. **The command parser runs second**, and only when the earlier checks allow. It reads the
-   command as a shell would: pipes, groups, command substitutions, variables, heredocs, redirects,
+   so notes and bot handling written against those texts stay true. They judge a relative name in
+   a shell command from the repository root, and one in a path field from the envelope's folder.
+3. **Check the size.** A command over 262,144 characters that the earlier checks allow is refused
+   as too large to check in time, with a reason that says to split it. One they refuse keeps their
+   text.
+4. **The command parser runs last**, and only when the earlier checks allow. It judges relative
+   names from the envelope's folder. It reads the command as a shell would: pipes, groups,
+   command substitutions, variables, heredocs, redirects,
    quoting, git's global options and each subcommand's own options, and pathspecs read from files.
    It closes the misses of text matching, the same destructive command written another way. It can
    only add refusals; it never turns a refusal of the earlier checks into an allow. On Windows the
@@ -78,18 +81,19 @@ any caller of the package's exported functions.
 - **Where there is none** (native Windows), a stuck check cannot be interrupted in process, so the
   union runs in a worker: a fresh Python interpreter started in isolated mode, killed at 7 seconds.
   The worker loads the guard package by its path, as the entry points do, so a module planted
-  beside the library does not run inside it. The parent does not load the parser there. With each call the parent hands the worker a fresh
-  random secret on standard input and accepts only a well-formed answer that carries it back. A
+  beside the library does not run inside it. It reads no bytecode, as the entry points read none
+  there. The parent does not load the parser there. With each call the parent hands the worker a
+  fresh random secret on standard input and accepts only a well-formed answer that carries it back. A
   timeout, a worker that fails, or any other answer, a bare `null` included, refuses. Inside the
   worker the earlier checks still decide first and the size check still holds. The worker only
   evaluates the call; it never runs the command.
 
 ### When it cannot decide, it refuses
 
-The guard never turns doubt into an allow. Each of these refuses with the surface's fail-closed
-text and a reason a person can act on:
+The guard never turns doubt into an allow. Each of these refuses with a reason a person can act
+on, and with the surface's fail-closed text apart from the two malformed envelopes named below:
 
-- a command over 262,144 characters;
+- a command over 262,144 characters that the earlier checks allow;
 - the deadline passed;
 - an internal error in either half, including a rule of the earlier checks that crashes (it used to
   let the command pass);
@@ -100,12 +104,19 @@ text and a reason a person can act on:
 - a guard that cannot load: the hook refuses every guarded call, and a command-line entry point
   says so in one line and refuses.
 
-These texts, all but the git check's refusal of a non-object envelope, say that no denied command
-or protected path was matched, so a refusal of this kind is never mistaken for a detection.
+A fail-closed text says no denied command or protected path was matched, so the refusal is never
+mistaken for a detection. The env surface has one such text. The git surface has two: the
+parser's, which begins "destructive-git guard failed closed", for an envelope without a tool
+input, a command that is not a string and the parser's own limits and errors; and the one that
+begins "Blocked by the destructive-git guard, which failed closed" for the rest. Two refusals of a
+malformed envelope keep the earlier checks' released texts instead. The git check refuses an
+envelope that is not an object with "Expected a JSON object [malformed hook input, failing
+closed]". The env check refuses a command or path field that is not a string, or a list that holds
+one, with its detection text, as if a protected file were named.
 
-The hooks always print their decision as JSON on standard output and exit 0. A hook that exits
-without JSON fails open on Claude Code and Grok Build, which is why every failure path above prints
-a deny instead of crashing. Do not change them to exit 2 for one host: exit 2 is Claude's deny, and
+A hook that refuses prints its decision as JSON on standard output; a hook that allows prints
+nothing. Both exit 0. A hook that exits without printing a refusal is an allow on Claude Code and
+Grok Build, which is why every failure path above prints a deny instead of crashing. Do not change them to exit 2 for one host: exit 2 is Claude's deny, and
 Grok honors the JSON deny on any exit code.
 
 ### What each hook reads
@@ -129,8 +140,10 @@ Five entry points load the guard: both hooks, `scripts/agent-guard`, `scripts/ag
 - keeps bytecode only in a private cache, `~/.cache/operator-os/pycache` (under `$XDG_CACHE_HOME`
   when that is set and absolute), created with mode 0700, so no bytecode is written beside the
   code. A link at that path turns caching off rather than following it. On Windows the cache is
-  off, because POSIX ownership bits cannot prove a folder private there, and the worker writes no
-  bytecode either.
+  off, because POSIX ownership bits cannot prove a folder private there: the cache folder is the
+  null device by its absolute name (`\\.\nul`), which holds no file whatever folder the entry point
+  starts in, so no bytecode is read or written, the package's own `__pycache__` included. The
+  worker uses the same setting.
 
 ## The command line
 
@@ -138,9 +151,14 @@ Five entry points load the guard: both hooks, `scripts/agent-guard`, `scripts/ag
 `scripts/agent-guard git --command <text>` give the guard's verdict without a host. Exit 0 allows,
 1 refuses with the reason on standard error, 2 is wrong usage.
 
-- `--cwd <folder>` sets the folder relative paths are judged against. It defaults to the caller's
-  own folder.
-- `--root <folder>` is honored before or after the surface name.
+- `--cwd <folder>` is the folder the command parser judges relative paths from, on every surface.
+  It defaults to the caller's own folder.
+- `--root <folder>` is the checkout whose protected files the env surface guards. It defaults to
+  the repository that holds the script, and is honored before or after the surface name. The git
+  surface does not use it.
+- The earlier env check judges a relative path from the root on `env --command` and `env --path`
+  alike, whatever `--cwd` says, so the two refuse the same relative name from any folder. The
+  earlier git check takes no folder.
 
 `scripts/agent-git`, the bots' git wrapper in the Rakazo add-on, passes the folder the bot is
 working in, so a relative path is judged where the command runs. See [`rakazo.md`](rakazo.md).
@@ -191,7 +209,7 @@ skipped. A Windows user who may create links, as on GitHub's hosted runner, runs
 too.
 
 Approximate run times: the quick tier about 40 seconds on Linux and 2 to 4 minutes on Windows, the
-full suite about 5 to 7 minutes on Linux and 30 to 40 minutes on Windows, where each guarded call
+full suite about 5 to 7 minutes on Linux and 30 to 45 minutes on Windows, where each guarded call
 starts a worker.
 
 Native Windows is a tested platform for the guard. CI runs:
@@ -231,9 +249,9 @@ selects for a redirected input.
 
 **It reads shell syntax only.** PowerShell and cmd syntax is not parsed. PowerShell and cmd path
 forms, including extended-length paths and administrative shares, can pass. Git Bash mount points
-other than drive letters, and wildcard matches against 8.3 names, are outside its coverage. On
-Windows the earlier checks judge a relative name from the repository root, even when the tool's
-working folder is elsewhere.
+other than drive letters, and wildcard matches against 8.3 names, are outside its coverage. The
+earlier env check judges a relative name in a shell command from the repository root, even when
+the tool's working folder is elsewhere; only the parser judges it from that folder.
 
 **It is a floor, not a fence.** It reads a tool-call envelope. A nested interpreter or external
 state can build a path or a command without placing a detectable spelling in that envelope. Use filesystem-level permissions where your host
@@ -241,7 +259,9 @@ offers them (Codex has a per-path filesystem profile, Claude Code has `permissio
 branch rule on your remote, and read what your agent is about to run. Anything that truly needs a
 denied command is operator work in a real terminal, not through the agent's `!` prefix, which goes
 through the guard too. A party that controls the hook process's environment or Python path can
-defeat the guard; the worker's secret stops a replaced interpreter from answering for it, not that.
+defeat the guard. Environment variables can put another program in the worker's place; the
+per-call secret means that program's answer is refused unless it reads the secret from its input
+and sends it back in a well-formed answer, and a program written to do that is not stopped.
 
 **What is not verified on Windows.** That Codex and Grok Build actually run the guard hooks there,
 and Python older than 3.13 there. On a Windows machine whose user may not create symbolic links,

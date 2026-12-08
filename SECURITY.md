@@ -20,10 +20,11 @@ surface is therefore what an AI coding agent can do inside it, and what can leak
 - Both hooks share one library, `scripts/lib/agent_guards/`. Its earlier text checks decide first
   and keep their refusal texts; a command parser then reads the command as a shell would and can
   only add refusals, so the same command written another way is still caught. One 7-second
-  deadline covers both, inside the hosts' 10-second hook timeout. An oversized command, a passed
-  deadline, an internal error, a malformed envelope or invalid hook input refuses, and a guard that
-  cannot load refuses every guarded call. Its entry points ignore modules planted beside them and
-  keep bytecode in a private cache. Details: `docs/guard.md`.
+  deadline covers both, inside the hosts' 10-second hook timeout. An oversized command the earlier
+  checks allow, a passed deadline, an internal error, a malformed envelope or invalid hook input
+  refuses, and a guard that cannot load refuses every guarded call. Its entry points ignore
+  modules planted beside them and keep bytecode in a private cache; on Windows they and the worker
+  read and write none. Details: `docs/guard.md`.
 - The pre-push hook resolves what the remote holds with `git ls-remote`, scans every transferred
   commit in a throwaway worktree, and blocks on the first offending sha; a range it cannot fully
   scan is blocked, not sampled.

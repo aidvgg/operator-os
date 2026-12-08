@@ -29,6 +29,9 @@ import sys
 
 from .common import GuardDeny
 
+if hasattr(signal, "SIGALRM"):  # loaded with this module, so a union that cannot load fails here
+    from . import union
+
 WORKER_TIMEOUT_SECONDS = 7.0
 # Same wording as the git hook's own fail-closed reason.
 GIT_FAIL_CLOSED_REASON = (
@@ -49,7 +52,6 @@ def evaluate(name, *args, **kwargs):
     """Return the union's GuardDeny or None for the named check, bounded where no alarm exists."""
     surface = ENTRY_POINTS[name]
     if hasattr(signal, "SIGALRM"):
-        from . import union
         return getattr(union, name)(*args, **kwargs)
     try:
         return _worker(name, args, kwargs)
@@ -81,7 +83,10 @@ evaluate_git_envelope = _entry("evaluate_git_envelope")
 def _worker(name, args, kwargs):
     # The package loads by its path, as the entry points load it: its folder never goes on
     # sys.path, where a module planted beside the package would stand in for a standard one.
+    # -B only stops writing bytecode; the absolute null device as the cache prefix stops
+    # reading it, from the package's __pycache__ or from any folder beside the worker.
     code = ("import importlib.util, os, sys; folder = sys.argv[1]; "
+            "sys.pycache_prefix = os.path.abspath(os.devnull); "
             "spec = importlib.util.spec_from_file_location('agent_guards', "
             "os.path.join(folder, '__init__.py'), submodule_search_locations=[folder]); "
             "sys.modules['agent_guards'] = importlib.util.module_from_spec(spec); "
@@ -91,7 +96,7 @@ def _worker(name, args, kwargs):
     secret = secrets.token_hex(32)
     result = subprocess.run(
         [sys.executable, "-I", "-B", "-c", code, package],
-        input=json.dumps([secret, name, list(args), kwargs], default=os.fspath),
+        input=json.dumps([secret, name, list(args), kwargs]),
         capture_output=True, text=True, timeout=WORKER_TIMEOUT_SECONDS,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode != 0:

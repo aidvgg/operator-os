@@ -12,17 +12,20 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   their refusal texts; a command parser runs second and refuses the same destructive git command
   or key-file read written another way (substitutions, variables, quoting, redirects, pathspecs
   read from files, unusual git options). One 7-second deadline covers both, inside the hosts'
-  10-second hook timeout. An oversized command, a passed deadline, an internal error, a malformed
-  envelope or hook input that is not valid UTF-8 JSON refuses, a rule of the earlier checks that
-  crashes now refuses instead of passing, and a guard that cannot load refuses every guarded call.
+  10-second hook timeout. A command over 262,144 characters that the earlier checks allow is
+  refused as too large before the parser runs; one they refuse keeps their text. A passed
+  deadline, an internal error, a malformed envelope or hook input that is not valid UTF-8 JSON
+  refuses, a rule of the earlier checks that crashes now refuses instead of passing, and a guard
+  that cannot load refuses every guarded call.
   See [`docs/guard.md`](docs/guard.md).
 - On Windows, the earlier checks are 2.4.0's, so its readings stay in force as the union's first
   half: Git Bash and Cygwin drive spellings, 8.3 short names, the backslash and `~` readings, and
   the refusal of a non-object envelope, each with its released text. Where there is no alarm
   signal the whole union runs in 2.4.0's worker: a fresh secret per call, only a well-formed answer
   that carries it accepted, and a timeout, a failed worker or any other answer refuses. The parent
-  does not load the parser there, and the worker loads the guard package by its path, so a module
-  planted beside the library does not run inside it. 2.4.0's stated Windows limits still hold:
+  does not load the parser there, and the worker loads the guard package by its path and reads no
+  bytecode, so neither a module planted beside the library nor bytecode planted in its
+  `__pycache__` runs inside it. 2.4.0's stated Windows limits still hold:
   PowerShell and cmd syntax is not parsed.
 - On Windows the parser adds its own readings: the git check reads Windows path words a second time
   as that system reads them and resolves rooted and drive pathspecs and `~` from `HOME`, and the
@@ -32,14 +35,17 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   the env hook already did.
 - The two hooks, `scripts/agent-guard`, `scripts/agent-mutate` and `scripts/agent-apply-inbox`
   load the guard by its path, ignore modules planted beside them, and keep bytecode only in
-  `~/.cache/operator-os/pycache`, made 0700; on Windows they keep none.
+  `~/.cache/operator-os/pycache`, made 0700. On Windows they keep none and read none: the cache
+  folder is the null device by its absolute name, so bytecode in a folder named `nul` beside the
+  caller, or in the package's `__pycache__`, is not read.
 - In `.claude/settings.json` the git guard also covers the Monitor tool.
 
 ### Changed
 
-- `scripts/agent-guard` gains `--cwd` (default: the caller's folder) and honors `--root` before or
-  after the surface name; surfaces and exit codes are unchanged. `scripts/agent-git` passes the
-  bots' working folder.
+- `scripts/agent-guard` gains `--cwd` (default: the caller's folder), the folder the command
+  parser judges relative paths from, and honors `--root` before or after the surface name; the
+  earlier env check still judges relative paths from the root. Surfaces and exit codes are
+  unchanged. `scripts/agent-git` passes the bots' working folder.
 - `scripts/test-git-guard` gains a `--quick` tier, which both CI jobs, `checks` on Linux and
   `windows` on Windows, run on every push to `main` and every pull request to `main`, beside
   `scripts/test-windows-guards`. A new workflow, `guard-suite.yml`, has two jobs,

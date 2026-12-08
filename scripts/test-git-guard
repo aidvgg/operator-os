@@ -23,14 +23,16 @@ fire). Asserts:
      binary does to a scratch repository,
   9. oversized, slow, crashing and malformed inputs fail closed in time, the
      deadline works without an alarm signal, and every guard entry point starts
-     hardened against modules and bytecode planted beside it.
+     hardened against modules and bytecode planted beside it (on Windows, where
+     the entry points and the worker read no bytecode, scripts/test-windows-guards
+     plants it).
 
 An allow expectation that the old checks deny becomes a deny expectation only in
 union_expectation; a deny expectation never becomes an allow.
 
 Run: scripts/test-git-guard [--quick]. The full suite is the default and takes
 minutes; --quick runs every surface and every family on a spread of its rows in
-about a minute. The suite counts the assertions it runs and prints that number.
+about a minute on Linux. The suite counts the assertions it runs and prints that number.
 Honest limit: this proves script behavior and file-level wiring, not that a host
 has trusted and armed its hooks for the current session.
 Exit 0 all green, 1 on any failure (each failure printed), 2 on wrong usage.
@@ -1645,7 +1647,7 @@ def check_budget_under_timeout(failures):
     probe = ("import json, sys; sys.path.insert(0, sys.argv[1]); "
              "from agent_guards import env, git, union; "
              "print(json.dumps([getattr(m, name, None) for m, name in ((git, 'TIME_BUDGET_SECONDS'), "
-             "(env, 'TIME_BUDGET_SECONDS'), (union, 'PORT_TIMEOUT_SECONDS'))]))")
+             "(env, 'TIME_BUDGET_SECONDS'), (union, 'DEADLINE_SECONDS'))]))")
     proc = subprocess.run([sys.executable, "-c", probe, os.path.join(ROOT, "scripts", "lib")],
                           capture_output=True, text=True)
     try:
@@ -2741,10 +2743,11 @@ def check_cli_cwd(failures):
 
 def check_entry_boot(failures):
     """Every guard entry script on the command line shows its help under hostile import and
-    cache plants, and refuses in one line when its guard library cannot load.
+    cache plants, and refuses in one line when its guard library cannot load; agent-guard
+    also when a parser module cannot load. The five entry scripts' boot blocks are the same.
 
     --help exits before mutation or inbox processing; all entrypoints and packages
-    are disposable copies. Eight checks per entrypoint.
+    are disposable copies. Eight checks per entrypoint, then three.
     """
     import stat
 
@@ -2828,6 +2831,32 @@ def check_entry_boot(failures):
             if code in (0, "hung") or len(lines) != 1:
                 failures.append("entry boot: %s with a broken guard library should refuse in one "
                                 "line, got exit %s and %d line(s) on stderr" % (name, code, len(lines)))
+    # A parser module that cannot load is a library that cannot load: agent-guard refuses a
+    # real call in one line, where the parser is loaded in process and where a worker runs.
+    with tempfile.TemporaryDirectory(prefix="guard-entry-boot-") as temp:
+        clone, entry = boot_tree(temp, os.path.join(ROOT, "scripts", "agent-guard"))
+        os.mkdir(os.path.join(clone, ".git"))
+        write_file(os.path.join(clone, "scripts", "lib", "agent_guards", "git.py"),
+                   "raise RuntimeError('broken parser module')\n")
+        for args in (["git", "--command", "git status"], ["env", "--command", "ls"]):
+            proc = subprocess.run([sys.executable, entry] + args, cwd=clone, capture_output=True,
+                                  text=True, env=boot_env(os.path.join(temp, "home")), timeout=60)
+            lines = [line for line in proc.stderr.splitlines() if line.strip()]
+            tick()
+            if proc.returncode != 1 or len(lines) != 1:
+                failures.append("entry boot: agent-guard %s with a parser module that cannot load "
+                                "should refuse in one line, got exit %d and %d line(s) on stderr"
+                                % (args[0], proc.returncode, len(lines)))
+    blocks = set()
+    for path in (GIT_HOOK, ENV_HOOK) + tuple(os.path.join(ROOT, "scripts", name) for name in (
+            "agent-guard", "agent-mutate", "agent-apply-inbox")):
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        start, end = text.find("# --- boot:"), text.find("# --- end boot ---")
+        blocks.add(text[start:end] if 0 <= start < end else path)
+    tick()
+    if len(blocks) != 1:
+        failures.append("entry boot: the five entry scripts' boot blocks differ")
 
 
 def sampler(every):
@@ -3875,16 +3904,23 @@ def check_union_inputs(failures):
         ("long-word-300k", "printf %s " + "x" * 300000 + "; cat .env.local", "deny"),
         ("harmless-200k", "echo " + "x" * 200000, "allow"),
     ]
+    # The old checks run before the size cap. Through the env hook the old check finds the key
+    # file in the 300k command and denies with its own text, and it cannot finish the 1.5m one
+    # before the union's deadline, so that one denies as too large within the hosts' timeout.
+    # Through the git hook the old check allows both, and the cap refuses them at once.
     for hook in (GIT_HOOK, ENV_HOOK):
         for label, command, expected in pick(cases, 2):
             raw = json.dumps(dict(call("Bash", command=command), cwd=ROOT)).encode("utf-8")
-            verdict, reason, elapsed = hook_bytes(hook, raw)
-            detail = "too large to check in time; split the command"
+            limit = 8.5 if hook == ENV_HOOK and label == "long-word-1_5m" else 3
+            verdict, reason, elapsed = hook_bytes(hook, raw, timeout=limit)
+            detail, marks = "too large to check in time; split the command", ["failed closed"]
+            if hook == ENV_HOOK and label == "long-word-300k":
+                detail, marks = KEY_REASON_MARK, []
             tick()
-            if (verdict != expected or elapsed >= 3 or
-                    (expected == "deny" and (detail not in reason or "failed closed" not in reason))):
-                failures.append("union input %s/%s: expected %s in <3s, got %s in %.3fs: %s" % (
-                    label, os.path.basename(hook), expected, verdict, elapsed, reason))
+            if (verdict != expected or elapsed >= limit or (expected == "deny" and (
+                    detail not in reason or any(mark not in reason for mark in marks)))):
+                failures.append("union input %s/%s: expected %s in <%ss, got %s in %.3fs: %s" % (
+                    label, os.path.basename(hook), expected, limit, verdict, elapsed, reason))
         raw = json.dumps(call("Bash", command="git status BADBYTE")).encode("utf-8")
         raw = raw.replace(b"BADBYTE", b"\xff")
         verdict, reason, elapsed = hook_bytes(hook, raw)
@@ -3935,12 +3971,15 @@ def check_union_rule_faults(failures):
 
 
 def check_union_limits(failures):
-    """The character cap precedes legacy work across every public call shape, an old-check
-    deny comes back unchanged without the parser running, and the cap counts characters."""
+    """Across every public call shape the old checks run first at every size and an old-check
+    deny comes back unchanged without the parser running; past the character cap a command
+    the old checks allow is refused as too large before the parser runs, and the cap counts
+    characters. The old checks come first so an oversized command they refuse keeps their
+    own text, as before the parser was added; the cap then guards the parser alone."""
     guard_lib()
     from agent_guards import union
     from agent_guards.common import GuardDeny
-    for legacy, port, name, shapes in (
+    for legacy, parser, name, shapes in (
             (union.legacy_git, union.git, "check_git_command", (
                 lambda command: ((command,), {}),
                 lambda command: ((), {"command": command, "cwd": ROOT}))),
@@ -3960,42 +3999,53 @@ def check_union_limits(failures):
                 lambda command: ((), {"data": call_grok("Bash", command=command)}),
                 lambda command: ((dict(call_grok("Bash", command=command),
                                        tool_name=None, tool_input=None),), {})))):
-        original_legacy, original_port = getattr(legacy, name), getattr(port, name)
-        observed = []
+        original_legacy, original_parser = getattr(legacy, name), getattr(parser, name)
+        observed, parsed, legacy_verdict = [], [], []
         sentinel = GuardDeny("fixture legacy reason", rule="fixture")
+        parser_sentinel = GuardDeny("fixture parser reason", rule="fixture-parser")
 
         def legacy_probe(*args, **kwargs):
             observed.append(True)
-            return sentinel
+            return legacy_verdict[0]
 
-        def unexpected_port(*args, **kwargs):
-            raise AssertionError("legacy deny must return unchanged")
+        def parser_probe(*args, **kwargs):
+            parsed.append(True)
+            return parser_sentinel
 
         setattr(legacy, name, legacy_probe)
-        setattr(port, name, unexpected_port)
+        setattr(parser, name, parser_probe)
         try:
             for shape in shapes:
-                for size in (262143, 262144, 262145):
+                for verdict, size in ((verdict, size) for verdict in (sentinel, None)
+                                      for size in (262143, 262144, 262145)):
+                    legacy_verdict[:] = [verdict]
                     observed.clear()
+                    parsed.clear()
                     args, kwargs = shape("x" * size)
                     denied = getattr(union, name)(*args, **kwargs)
-                    if size <= 262144:
-                        correct = denied is sentinel and len(observed) == 1
+                    if verdict is sentinel:
+                        correct = denied is sentinel and len(observed) == 1 and not parsed
+                    elif size <= 262144:
+                        correct = denied is parser_sentinel and len(observed) == len(parsed) == 1
                     else:
-                        correct = (not observed and denied and denied.rule == "fail-closed" and
+                        correct = (len(observed) == 1 and not parsed and denied
+                                   and denied.rule == "fail-closed" and
                                    "too large to check in time; split the command" in denied.reason)
                     tick()
                     if not correct:
-                        failures.append("union limit %s at %d: legacy calls=%d, deny=%r" % (
-                            name, size, len(observed), denied))
+                        failures.append("union limit %s at %d, old check %s: legacy calls=%d, "
+                                        "parser calls=%d, deny=%r" % (
+                                            name, size, "denies" if verdict else "allows",
+                                            len(observed), len(parsed), denied))
+                legacy_verdict[:] = [None]
                 observed.clear()
                 args, kwargs = shape("echo " + "\u00e9" * 150000)
                 tick()
-                if getattr(union, name)(*args, **kwargs) is not sentinel or not observed:
+                if getattr(union, name)(*args, **kwargs) is not parser_sentinel or not observed:
                     failures.append("union %s must count characters, not UTF-8 bytes" % name)
         finally:
             setattr(legacy, name, original_legacy)
-            setattr(port, name, original_port)
+            setattr(parser, name, original_parser)
 
 
 def check_lists(failures):

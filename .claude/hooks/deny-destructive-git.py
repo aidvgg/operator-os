@@ -18,12 +18,13 @@ import sys
 def _boot_cache():
     """~/.cache/operator-os/pycache ($XDG_CACHE_HOME when set and absolute), made 0700 and used
     only as a real folder of this user's own. Anything else, a link included, turns the cache off:
-    /dev/null, where every path fails at once, so each import compiles from source. Silent, since
-    what these scripts print is their answer."""
-    # POSIX ownership bits cannot authenticate a Windows cache directory.
+    the null device by its absolute name, which holds no file whatever the working folder, so each
+    import compiles from source. Silent, since what these scripts print is their answer."""
+    # POSIX ownership bits cannot authenticate a Windows cache directory. There os.devnull is the
+    # relative name nul, which would read bytecode from a folder named nul beside the caller.
     if os.name == "nt":
         sys.dont_write_bytecode = True
-        return os.devnull
+        return os.path.abspath(os.devnull)
     base = os.environ.get("XDG_CACHE_HOME", "")
     base = base if os.path.isabs(base) else os.path.join(os.path.expanduser("~"), ".cache")
     folder = os.path.join(base, "operator-os", "pycache")
