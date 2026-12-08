@@ -222,10 +222,10 @@ SHORT_NAME_CAP = 64
 
 
 def git_bash_reading(value, base=None, posix=False):
-    """On Windows, Git Bash reads /c/x (and /cygdrive/c/x) as C:/x. The posix reading
-    first resolves . and .. as Git Bash does, from its own root and from a POSIX base,
-    and maps /proc/cygdrive/c/x too. Callers judge each reading beside the original
-    one, so they only add hits."""
+    """Git for Windows maps /c/x and /proc/cygdrive/c/x to C:/x. Its /cygdrive
+    sits under the Git installation. Also check /cygdrive/c/x as a Cygwin drive
+    path. The POSIX reading resolves . and .. from the shell root or a POSIX base
+    first. Callers check each reading alongside the original path."""
     if os.name != "nt" or not isinstance(value, str):
         return value
     if posix and isinstance(base, str) and base.startswith("/") and not (
@@ -640,6 +640,7 @@ def shell_command_hits(command):
     normalized_variants = normalize_shell_variables(quote_normalized)
     if normalized_variants is None:
         raise FailClosed("command too complex to analyze")
+    short_operands = set()
     short_names = set()
     for tokens in (tokens for normalized in normalized_variants
                    for tokens in shell_token_lists(normalized)):
@@ -663,8 +664,14 @@ def shell_command_hits(command):
                     # On Windows a short-looking name is resolved like a glob.
                     short = os.name == "nt" and SHORT_NAME.search(form)
                     if short:
-                        short_names.add(form)
-                        if len(short_names) > SHORT_NAME_CAP:
+                        # Count whole operands and embedded names separately. Redirection
+                        # splits Windows filenames, while a space can belong to a path.
+                        if form == expanded:
+                            short_operands.update(name for name in re.split(r"[<>|]+", form)
+                                                  if SHORT_NAME.search(name))
+                        if not SHELL_WORD_BREAK.search(form):
+                            short_names.add(form)
+                        if max(len(short_operands), len(short_names)) > SHORT_NAME_CAP:
                             raise FailClosed("too many short-looking names to resolve")
                     if short or any(meta in form for meta in GLOB_META):
                         for scope in scopes:

@@ -122,17 +122,29 @@ class WorkerTest(unittest.TestCase):
                     self.assertLess(time.monotonic() - started, 10)
 
     def test_failed_worker_or_malformed_answer_denies(self):
-        answers = [(1, "null"), (1, ""), (0, ""), (0, "not json"), (0, "{}"),
-                   (0, "false"), (0, "[]"), (0, '{"reason": "", "rule": null}'),
-                   (0, '{"reason": "x", "rule": 3}'),
-                   (0, '{"reason": "x", "rule": null, "extra": 1}')]
-        for code, output in answers:
+        answers = [(1, "null", False), (1, "", False), (0, "", False),
+                   (0, "not json", False), (0, None, True)]
+        for decision in ({}, False, [], {"reason": "", "rule": None},
+                         {"reason": "x", "rule": 3}, {"reason": "x", "rule": None, "extra": 1}):
+            answers.append((0, json.dumps(decision), False))
+            answers.append((0, decision, True))
+
+        for code, output, framed in answers:
+            def reply(*_args, **call):
+                body = output
+                if framed:
+                    secret = json.loads(call["input"])[0]
+                    body = json.dumps({"secret": secret, "deny": output})
+                return SimpleNamespace(returncode=code, stdout=body, stderr="")
+
             for name, args, kwargs, _ in (CASES[0], CASES[3]):
-                with self.subTest(code=code, output=output, name=name), \
+                with self.subTest(code=code, output=output, framed=framed, name=name), \
                         mock.patch.object(bounded, "signal", NO_ALARM), \
-                        mock.patch.object(bounded.subprocess, "run", return_value=(
-                            SimpleNamespace(returncode=code, stdout=output, stderr=""))):
+                        mock.patch.object(bounded.subprocess, "run", side_effect=reply):
                     denied = bounded.evaluate(name, *args, **kwargs)
+                    if framed and output is None:
+                        self.assertIsNone(denied)
+                        continue
                     self.assertTrue(denied)
                     self.assertEqual("fail-closed", denied.rule)
                     self.assertIn("guard worker failed", denied.reason)
@@ -245,6 +257,17 @@ HOOK_CASES = (
 
 class HookInputTest(unittest.TestCase):
     """A Windows PowerShell pipe puts a UTF-8 byte-order mark before hook input."""
+
+    def test_git_requires_an_object_envelope(self):
+        hook = os.path.join(HOOKS, "deny-destructive-git.py")
+        for prefix in (b"", BOM):
+            with self.subTest(prefix=prefix, body=b"{}"):
+                self.assertEqual(("allow", ""), run_hook(hook, prefix + b"{}"))
+            for body in (b"[]", b"null", b"false", b"2", b'"x"'):
+                with self.subTest(prefix=prefix, body=body):
+                    verdict, reason = run_hook(hook, prefix + body)
+                    self.assertEqual("deny", verdict)
+                    self.assertIn("malformed hook input", reason)
 
     def test_marked_envelope_gets_the_unmarked_verdict(self):
         for hook, envelope, verdict, reason in HOOK_CASES + (
@@ -608,6 +631,47 @@ class NativeWindowsTest(unittest.TestCase):
             denied = bounded.evaluate("check_env_command", over_cap, project_root=root)
             self.assertTrue(denied)
             self.assertEqual("fail-closed", denied.rule)
+
+    def test_short_name_cap_counts_distinct_redirected_names(self):
+        self.addCleanup(env.bind_project_root, env.PROJECT_ROOT)
+        with tempfile.TemporaryDirectory(prefix="guard-redirections-") as root:
+            os.mkdir(os.path.join(root, ".git"))
+            names = ["NOTE%d~1.TXT" % i for i in range(65)]
+            for name in names:
+                with open(os.path.join(root, name), "w", encoding="ascii") as handle:
+                    handle.write("ordinary fixture\n")
+            for count in (33, 64, 65):
+                with self.subTest(count=count):
+                    command = "; ".join("wc -l <" + name for name in names[:count])
+                    denied = env.check_env_command(command, project_root=root)
+                    if count == 65:
+                        self.assertIsNotNone(denied)
+                        self.assertEqual("fail-closed", denied.rule)
+                        self.assertIn("too many short-looking names to resolve", denied.reason)
+                    else:
+                        self.assertIsNone(denied, getattr(denied, "reason", None))
+
+    def test_short_name_cap_keeps_quoted_paths_distinct(self):
+        self.addCleanup(env.bind_project_root, env.PROJECT_ROOT)
+        with tempfile.TemporaryDirectory(prefix="guard-quoted-paths-") as root:
+            os.mkdir(os.path.join(root, ".git"))
+            paths = []
+            for index in range(65):
+                folder = "batch %d shared" % index
+                os.mkdir(os.path.join(root, folder))
+                path = folder + "/NOTE~1.TXT"
+                with open(os.path.join(root, path), "w", encoding="ascii") as handle:
+                    handle.write("ordinary fixture\n")
+                paths.append('"' + path + '"')
+            for count in (64, 65):
+                with self.subTest(count=count):
+                    command = "wc -l " + " ".join(paths[:count])
+                    denied = env.check_env_command(command, project_root=root)
+                    if count == 65:
+                        self.assertIsNotNone(denied)
+                        self.assertIn("too many short-looking names to resolve", denied.reason)
+                    else:
+                        self.assertIsNone(denied, getattr(denied, "reason", None))
 
     def test_names_that_only_look_short_are_judged_by_their_real_name(self):
         with tempfile.TemporaryDirectory(prefix="guard-short-lookalike-") as temp:
