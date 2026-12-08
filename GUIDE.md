@@ -24,7 +24,9 @@ answering questions. After that, a normal day is a few sentences.
 
 - A Mac or a Linux computer. On Windows, install WSL first (Windows Subsystem for Linux, a free
   Microsoft feature that gives you a Linux terminal inside Windows) and do everything below inside
-  it. Windows without WSL is untested.
+  it. Git for Windows runs the commit and push hooks locally. Windows CI checks the two guards,
+  the health checker, the deadline clock, the adapter generator, the file reader, the line budget
+  and how the PDF tools find Chrome. See `SETUP.md` section 2 for the native Windows setup.
 - Claude Code, the AI coding agent this was built for. Get it from
   https://claude.com/claude-code and follow the install steps there. It needs a Claude
   subscription or an API budget; that is the one running cost.
@@ -109,26 +111,14 @@ save, close. This file is deliberately excluded from the
 saved history and from any online copy, and the checker refuses to ever save it. Invoices read it;
 nothing else touches it.
 
-What "done" looks like: the agent runs the checker one last time and you see this line, with
-nothing else above it:
+On a fresh clone, the checker should exit successfully with no `HARD` line. Before setup,
+`payment-details-missing` and `hooks-unwired` tell you which steps to finish. The demo records
+age. You may also see `money-monthstale` for a cash report from a past month or `clock-chronic`
+for an overdue item. Each soft warning tells you what to review.
 
-```
-repo-doctor: clean
-```
-
-Before setup, the same checker prints two warnings instead. They are expected and they go away:
-
-```
-soft  payment-details-missing: knowledge/business/invoices/PAYMENT-DETAILS.md not on disk, invoicing is broken. Copy PAYMENT-DETAILS.template.md next to it and fill in the real values, which stay local-only
-soft  hooks-unwired: run `git config core.hooksPath .githooks` (one-time per clone)
-repo-doctor: 2 soft warning(s), no hard violations
-```
-
-You will also see one line from the deadline clock each time the agent starts. A fresh clone
-prints `horizon: 0 overdue, 0 in next 14d, 1 DECISIONS event gate(s); no verified backup recorded
-yet`. After setup the demo decision row is gone with the rest of the demo, so the line becomes
-`horizon: 0 overdue, 0 in next 14d; no verified backup recorded yet`. Both are fine; zero overdue
-is the part that matters. The backup part is covered in section 7.
+At session start the deadline clock reports how many commitments are overdue or due soon. The demo
+includes a decision with an event gate. After the demo is cleared, the clock reflects your own
+records. Section 7 covers the reminder about your first verified backup.
 
 ## 5. Make it yours
 
@@ -214,7 +204,10 @@ Backups. Your saved snapshots live on your computer. Two things to turn on, in t
 
 1. A private GitHub copy. Create a free account and an empty private repository called
    `operator-os` on github.com, then say to the agent "connect this folder to my private GitHub
-   repository and push." From then on every snapshot is also online.
+   repository and push." The first push of this template's full history exceeds the checker's
+   50-commit limit. Once the history is split into smaller batches, older snapshots can trigger
+   `agent-adapter-check-broken`. Ask the agent to follow item 3 under "The escape hatch" in
+   `SETUP.md` section 5 for the split and the temporary exception.
 2. The encrypted backup of the local-only files (payment details, invoices). It uses a tool called
    rclone and a cloud drive you already have. Say "set up the encrypted backup" when you are
    ready; the agent walks you through it, and the clock line stops saying
@@ -246,8 +239,9 @@ The five messages you are most likely to see, and what to say.
 - `money: FAIL - collected mismatch: computed $0 but register states $10,000, refusing to write
   wrong numbers` means two money files disagree and the agent stopped rather than guess. Say: "reconcile
   the invoice summary and rerun money."
-- `FAIL: no Chrome binary found ... HTML was written; PDF was not.` means Google Chrome is not
-  installed, so no PDF. Install Chrome and say: "make the PDF again."
+- `FAIL: no Chrome binary found` means the proposal generator saved the HTML but could not find
+  a browser to make the PDF. Install Chrome or set `CHROME_BIN` to its executable, then ask your
+  agent to make the PDF again.
 
 A PDF is good when the checker prints `PASS <file>`. If it prints `FAIL <file> [header]: no
 %PDF-1.x header (a text file with a .pdf name?)`, the file is not a real PDF; say "regenerate it."

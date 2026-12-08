@@ -313,6 +313,36 @@
         "trigger": "Deep research executor for evidence-backed decision support with scoped web search and adversarial verification."
       },
       {
+        "path": ".agents/skills/grill-me/SKILL.md",
+        "skill": "grill-me",
+        "canonical_skill": "skills/grill-me/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Relentless interview that sharpens a plan or design in rounds of numbered questions, each with a recommended answer. Runs only when the operator asks for it by name or run-coding-session reaches its interview step.",
+        "user_invoked": true
+      },
+      {
+        "path": ".claude/skills/grill-me/SKILL.md",
+        "skill": "grill-me",
+        "canonical_skill": "skills/grill-me/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Relentless interview that sharpens a plan or design in rounds of numbered questions, each with a recommended answer. Runs only when the operator asks for it by name or run-coding-session reaches its interview step.",
+        "user_invoked": true
+      },
+      {
+        "path": ".agents/skills/grilling/SKILL.md",
+        "skill": "grilling",
+        "canonical_skill": "skills/grilling/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Grill the operator relentlessly about a plan, decision or idea, in rounds with a recommended answer per question, until shared understanding. Use when they want to stress-test their thinking or say grill me."
+      },
+      {
+        "path": ".claude/skills/grilling/SKILL.md",
+        "skill": "grilling",
+        "canonical_skill": "skills/grilling/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Grill the operator relentlessly about a plan, decision or idea, in rounds with a recommended answer per question, until shared understanding. Use when they want to stress-test their thinking or say grill me."
+      },
+      {
         "path": ".agents/skills/hard-task/SKILL.md",
         "skill": "hard-task",
         "canonical_skill": "skills/hard-task/SKILL.md",
@@ -339,6 +369,22 @@
         "canonical_skill": "skills/harvest/SKILL.md",
         "tier": "first-party",
         "trigger": "End-of-session content harvest. Trigger on harvest this session, pull content seeds, any content in this. Writes 1-3 receipt-backed X-voice seeds to outputs and never posts."
+      },
+      {
+        "path": ".agents/skills/implement/SKILL.md",
+        "skill": "implement",
+        "canonical_skill": "skills/implement/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Build one piece of work from a spec or ticket: test first at agreed seams, run the checks, then review the work. Runs only when the operator asks for it by name or run-coding-session hands a ticket to a builder.",
+        "user_invoked": true
+      },
+      {
+        "path": ".claude/skills/implement/SKILL.md",
+        "skill": "implement",
+        "canonical_skill": "skills/implement/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Build one piece of work from a spec or ticket: test first at agreed seams, run the checks, then review the work. Runs only when the operator asks for it by name or run-coding-session hands a ticket to a builder.",
+        "user_invoked": true
       },
       {
         "path": ".agents/skills/invoice-creator/SKILL.md",
@@ -513,14 +559,14 @@
         "skill": "run-coding-session",
         "canonical_skill": "skills/run-coding-session/SKILL.md",
         "tier": "first-party",
-        "trigger": "Run coding work in another repository or initialize a greenfield software project. Baseline existing repos before questions, adapt the harness, freeze task contracts, and require executable gates plus fresh-context evaluation."
+        "trigger": "Plan and build substantial coding work here, in another repo or greenfield: baseline, grill-me interview, spec and tickets, one fresh builder per ticket, executable gates, fresh-context evaluation. Not for a one- or two-file fix."
       },
       {
         "path": ".claude/skills/run-coding-session/SKILL.md",
         "skill": "run-coding-session",
         "canonical_skill": "skills/run-coding-session/SKILL.md",
         "tier": "first-party",
-        "trigger": "Run coding work in another repository or initialize a greenfield software project. Baseline existing repos before questions, adapt the harness, freeze task contracts, and require executable gates plus fresh-context evaluation."
+        "trigger": "Plan and build substantial coding work here, in another repo or greenfield: baseline, grill-me interview, spec and tickets, one fresh builder per ticket, executable gates, fresh-context evaluation. Not for a one- or two-file fix."
       },
       {
         "path": ".agents/skills/schema-markup/SKILL.md",
@@ -551,6 +597,22 @@
         "trigger": "Audit a site for technical SEO, on-page, and content issues, then rank the fixes by impact. Trigger on SEO audit, why are we not ranking, check our SEO."
       },
       {
+        "path": ".agents/skills/setup-matt-pocock-skills/SKILL.md",
+        "skill": "setup-matt-pocock-skills",
+        "canonical_skill": "skills/setup-matt-pocock-skills/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Configure a target repository for the planning skills: issue tracker, triage labels, domain doc layout. Runs only when the operator asks for it by name, or when run-coding-session needs a tracker the operator named.",
+        "user_invoked": true
+      },
+      {
+        "path": ".claude/skills/setup-matt-pocock-skills/SKILL.md",
+        "skill": "setup-matt-pocock-skills",
+        "canonical_skill": "skills/setup-matt-pocock-skills/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Configure a target repository for the planning skills: issue tracker, triage labels, domain doc layout. Runs only when the operator asks for it by name, or when run-coding-session needs a tracker the operator named.",
+        "user_invoked": true
+      },
+      {
         "path": ".agents/skills/stop-slop/SKILL.md",
         "skill": "stop-slop",
         "canonical_skill": "skills/stop-slop/SKILL.md",
@@ -577,6 +639,52 @@
         "canonical_skill": "skills/tailwind-v4/SKILL.md",
         "tier": "vendored",
         "trigger": "Tailwind CSS v4 conventions, configuration, and migration for client-build and site work."
+      },
+      {
+        "path": ".agents/skills/tdd/SKILL.md",
+        "skill": "tdd",
+        "canonical_skill": "skills/tdd/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Test-driven development: red then green at seams agreed with the operator, tests through public interfaces only. Use when building a feature or fixing a bug test-first, on red-green-refactor, or for integration tests."
+      },
+      {
+        "path": ".claude/skills/tdd/SKILL.md",
+        "skill": "tdd",
+        "canonical_skill": "skills/tdd/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Test-driven development: red then green at seams agreed with the operator, tests through public interfaces only. Use when building a feature or fixing a bug test-first, on red-green-refactor, or for integration tests."
+      },
+      {
+        "path": ".agents/skills/to-spec/SKILL.md",
+        "skill": "to-spec",
+        "canonical_skill": "skills/to-spec/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Turn the current conversation into a spec with user stories and implementation and testing decisions, with no new interview. Runs only when the operator asks for it by name or run-coding-session reaches its spec step.",
+        "user_invoked": true
+      },
+      {
+        "path": ".claude/skills/to-spec/SKILL.md",
+        "skill": "to-spec",
+        "canonical_skill": "skills/to-spec/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Turn the current conversation into a spec with user stories and implementation and testing decisions, with no new interview. Runs only when the operator asks for it by name or run-coding-session reaches its spec step.",
+        "user_invoked": true
+      },
+      {
+        "path": ".agents/skills/to-tickets/SKILL.md",
+        "skill": "to-tickets",
+        "canonical_skill": "skills/to-tickets/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Break a plan or spec into tracer-bullet tickets, each a vertical slice naming what blocks it, approved by the operator first. Runs only when the operator asks for it by name or run-coding-session reaches that step.",
+        "user_invoked": true
+      },
+      {
+        "path": ".claude/skills/to-tickets/SKILL.md",
+        "skill": "to-tickets",
+        "canonical_skill": "skills/to-tickets/SKILL.md",
+        "tier": "vendored",
+        "trigger": "Break a plan or spec into tracer-bullet tickets, each a vertical slice naming what blocks it, approved by the operator first. Runs only when the operator asks for it by name or run-coding-session reaches that step.",
+        "user_invoked": true
       },
       {
         "path": ".agents/skills/visual-style-presets/SKILL.md",

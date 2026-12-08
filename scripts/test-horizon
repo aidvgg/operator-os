@@ -25,7 +25,7 @@ def ago(days):
 def write(root, rel, text):
     path = Path(root) / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
 
 
 class TestHorizonSplit(unittest.TestCase):
@@ -48,7 +48,7 @@ class TestHorizonSplit(unittest.TestCase):
 
     def run_horizon(self, *args):
         done = subprocess.run([sys.executable, str(HORIZON), "--root", str(self.root), *args],
-                              capture_output=True, text=True, check=False)
+                              capture_output=True, encoding="utf-8", check=False)
         self.assertEqual(0, done.returncode, done.stdout + done.stderr)
         return done.stdout
 
@@ -99,6 +99,16 @@ class TestHorizonSplit(unittest.TestCase):
         self.assertIn("outputs/snap.md", out)
         self.assertNotIn("outputs/later.md", out)
         self.assertNotIn("knowledge/a.md", out)
+
+    def test_brief_in_non_ascii_checkout_prints_utf8(self):
+        checkout = self.root / "r\u00e9sum\u00e9"
+        description = "Check \u0141\u00f3d\u017a and \u6771\u4eac"
+        write(checkout, "knowledge/tasks.md", f"**Due:** {ago(9)} - {description}\n")
+        subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+        result = subprocess.run([sys.executable, "-X", "utf8=0", str(HORIZON), "--brief"],
+                                cwd=checkout, capture_output=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn(description.encode("utf-8"), result.stdout)
 
 
 class TestDoctorStalePages(unittest.TestCase):

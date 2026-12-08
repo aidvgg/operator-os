@@ -31,8 +31,10 @@ the two disagree on a path or a command, check the tree, fix the wrong one, and 
 5. **Stop on a real failure.** If a command exits non-zero or a file you expected is not there,
    stop, show the exact output, and ask. Do not improvise around it and do not continue to the
    next step as if it passed.
-6. **Repo writes only, no sends, no push.** A fresh setup ends with one commit on the local
-   branch. Preference-only updates stay local and uncommitted. This skill never pushes, creates a remote or sends anything.
+6. **Keep writes in the repo except for an approved line budget.** Only a number approved in E5
+   authorizes the installer to update the user's Claude Code and Codex rule and hook files. A fresh
+   setup ends with one local commit. Preference-only updates stay local and uncommitted. This skill
+   never pushes, creates a remote or sends anything.
 7. **No em dashes** in anything you write, to the person or into a file. Comma, period, or a
    single hyphen.
 8. **Do not edit these:** `SETUP.md`, `GUIDE.md`, `README.md`, `CHANGELOG.md`,
@@ -362,6 +364,18 @@ D10 already covers `knowledge/clients/README.md` and `knowledge/ops/tools-and-st
 `TODO(onboard): ...` line is tolerated by every check; a dangling backticked path is not. Never
 clear a finding by adding an allow entry.
 
+E5. The line budget. Ask once, through the host's question dialog where there is one (pickable
+answers, the recommended one first), otherwise in chat: "Agents that write code for you can be held
+to a limit on how many lines one coding task may add. Do you want that limit, and at what number?
+300 is the usual choice, and no is fine too." Offer 300 (recommended), a number they name, and no.
+For a number N run
+`python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by "<FULL_NAME>"`;
+for a no run the same script with `--decline --by "<FULL_NAME>"`. Leave out `--by` when answer 1
+was skipped. Approving also wires existing user-level host directories (`~/.claude` and
+`CODEX_HOME`, which defaults to `~/.codex`). Show the person the installer's output. The record it
+writes, `loc-budget.json` under `knowledge/ops/`, goes into the first snapshot with the rest of
+`knowledge/`. A "skip" leaves no record. Claude Code or Codex will ask again at session start.
+
 ## F. Verification, then the first snapshot
 
 Run all five from the repo root, in this order, and show the person the one-line result of each.
@@ -417,7 +431,9 @@ Plain text, short, in this order:
 
 ## What this skill does not do
 
-- It does not push, create a remote, or touch anything outside this folder.
+- It does not push, create a remote, or touch anything outside this folder, with one exception:
+  when the person approves a line budget in E5, the approve command wires it into the user-level
+  files described in E5.
 - It does not set up rclone, launchd jobs, Chrome, node or provider keys; it names them.
 - It does not grant any `knowledge/` licence beyond this one-time rebrand and wipe; after the
   commit, the normal write rules in `CLAUDE.md` apply.
@@ -432,6 +448,8 @@ For a preference-only update, verify the requested settings and report exactly w
 - The five F commands print the stated lines.
 - `knowledge/business/invoices/PAYMENT-DETAILS.md` exists and was never read by a tool call
   (the B3 `open` that hands it to their editor is the one exception).
+- The E5 answer matches the tree: `loc-budget.json` under `knowledge/ops/` says approved with the
+  person's number or declined, or is absent after a skip.
 - One commit titled `Make Operator OS mine: <BUSINESS>` is at `HEAD`; `git status --porcelain`
   is empty except gitignored paths; no push happened.
 - Every fact in the rewritten files came from the interview or the tree; every gap is a

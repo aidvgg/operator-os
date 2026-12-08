@@ -58,6 +58,20 @@ set -u
 
 MAX_COMMITS=50
 
+# Python 3.9 or newer: `python3` where it exists, `python` otherwise (common on Windows).
+PYTHON=
+for candidate in python3 python; do
+    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+        PYTHON=$candidate
+        break
+    fi
+done
+if [ -z "$PYTHON" ]; then
+    echo "pre-push BLOCKED: neither python3 nor python on PATH is 3.9 or newer, so repo-doctor" >&2
+    echo "                  cannot scan the pushed commits. Nothing cleared to push." >&2
+    exit 1
+fi
+
 # Hooks inherit GIT_DIR/GIT_INDEX_FILE etc. Left set, every nested git call (and repo-doctor's
 # own `git rev-parse --show-toplevel`) would resolve back to THIS worktree and silently scan
 # the wrong tree while reporting the pushed sha.
@@ -215,18 +229,25 @@ fi
 
 status=0
 scanned=0
+# On Windows a tracked symlink needs a privilege most accounts lack, so the throwaway scan
+# checkout writes each link as a plain file holding its target; the index keeps mode 120000.
+# The option is passed to this one command, never set on the live tree.
+SCAN_LINKS=
+case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*) SCAN_LINKS="-c core.symlinks=false" ;;
+esac
 for sha in $shas; do
     short=$(git rev-parse --short=7 "$sha") || {
         echo "pre-push BLOCKED: \`git rev-parse --short=7 $sha\` failed, refusing to push unscanned" >&2
         exit 1
     }
     wt="$SCAN_BASE/$short"
-    if ! git worktree add --detach "$wt" "$sha" >/dev/null 2>&1; then
+    if ! git $SCAN_LINKS worktree add --detach "$wt" "$sha" >/dev/null 2>&1; then
         echo "pre-push BLOCKED: could not materialize $short at $wt (git worktree add failed)." >&2
         echo "                  Nothing was scanned, so nothing is cleared to push." >&2
         exit 1
     fi
-    out=$(cd "$wt" && python3 "$DOCTOR" --live-root="$ROOT" 2>&1)
+    out=$(cd "$wt" && "$PYTHON" -X utf8 "$DOCTOR" --live-root="$ROOT" 2>&1)
     rc=$?
     scanned=$((scanned + 1))
     git worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt"

@@ -65,7 +65,32 @@ JavaScript run by node; `npm install` is only for the legacy `.docx` path). Goog
 `CHROME_BIN` override for PDFs, poppler for `scripts/pdf-check`. macOS is the reference platform
 and the only one this path has been run on end to end. On Linux, every step below that names
 launchd, the Keychain, `osascript` or `qlmanage` needs a substitute, and each such step says so
-where it appears. Native Windows is untested; use WSL.
+where it appears. On native Windows only the operator path is supported, as the next paragraph
+says; for everything else use WSL.
+
+**Native Windows.** Git for Windows runs the repository's pre-commit and pre-push hooks locally.
+On pushes and pull requests to `main`, Windows CI runs both guard suites, the doctor, the adapter
+check and fixtures, the line budget tests, and a reader smoke check in both slash spellings. It
+also runs `scripts/test-horizon` and `scripts/test-doctor-windows`. The latter checks how the two
+PDF generators select Chrome. Git hook execution is a local check.
+
+- Install Git for Windows. Its bundled shell, Git Bash, is the shell git runs the hooks in, and
+  the one to type this file's commands into. The git hooks take `python3` or `python`, whichever
+  is 3.9 or newer. The agent guards do not fall back: the host hook commands start them with
+  `python3` only, so make sure `python3` runs a real Python 3.9 or newer, not the Microsoft Store
+  alias. Without one the guards do not start. `scripts/repo-doctor` prints a soft
+  `guard-python3` line when it cannot confirm, within 5 seconds, that `python3` is a real
+  Python 3.9 or newer.
+- The scripts have no file extension, so Windows cannot start them as programs. Call each one
+  through Python: read every `scripts/<name>` command in this file as `python scripts/<name>`,
+  for example `python scripts/repo-doctor`.
+- The hooks are stored with LF line endings through `.gitattributes`, so a checkout with
+  `core.autocrlf=true`, Git for Windows' default, still writes them LF. Leave that setting alone.
+  An older release had no such rule; section 7, Upgrades, says what to check after taking this
+  one.
+- Not verified on Windows: Codex and Grok Build actually running the guard hooks there, and the
+  developer suites the CI workflow lists as Linux-only. The rest of sections 3 to 6 (launchd, the
+  Keychain, end-to-end PDF rendering and the media tools) is untested natively.
 
 From the repo root.
 
@@ -95,34 +120,15 @@ scripts/repo-doctor
 Remote agent hosts need the same `core.hooksPath=.githooks` in their clone; `scripts/agent-mutate`
 refuses to commit without it. See `knowledge/ops/remote-agent-hosts.md`.
 
-What you should see on an untouched clone with steps 1 and 2 done:
+On a fresh clone, the doctor should exit 0 with no `HARD` line. Until steps 1 and 2 are done,
+`hooks-unwired` and `payment-details-missing` identify which setup work remains. The demo records
+age. A `money-monthstale` warning identifies a cash rollup from an earlier month, and
+`clock-chronic` reports overdue items. Read the soft lines for the files or settings involved.
+A `codex-hooks-untrusted` warning tells you to review the project hooks in Codex.
 
-```
-repo-doctor: clean
-```
-
-That is the whole output, exit 0. `scripts/horizon` on the same clone prints `OVERDUE (0)`,
-`NEXT 14 DAYS (0)`, one `EVENT GATES (1)` entry (the demo decision row whose review trigger is
-`Gate = 30 real conversations logged`, a valid review shape, not a warning) and a
-`backup: .backup-marker absent` line that goes away after your first verified backup; its `--brief`
-form, the one the session-start hooks run, is the single line
-`horizon: 0 overdue, 0 in next 14d, 1 DECISIONS event gate(s); no verified backup recorded yet`.
-Skip steps 1 and 2 and `repo-doctor` prints exactly two soft lines, each naming its own fix:
-
-```
-soft  payment-details-missing: knowledge/business/invoices/PAYMENT-DETAILS.md not on disk, invoicing is broken. Copy PAYMENT-DETAILS.template.md next to it and fill in the real values, which stay local-only
-soft  hooks-unwired: run `git config core.hooksPath .githooks` (one-time per clone)
-repo-doctor: 2 soft warning(s), no hard violations
-```
-
-Nothing else fires on an untouched clone. The demo data is dated so the clock stays quiet: the
-demo `**Due:**` lines are either struck through with their outcome or rolled a year past release
-in the repo's own rollover shape, the demo decision row is an explicit `Gate:` review that
-`horizon` lists rather than nags, and every shipped `Stale after` page carries a date a year out.
-If a run prints anything beyond the lines above, read it: it is about your machine or your edits,
-not the demo. One machine-specific case: if Codex has run on your machine but you have not yet
-trusted this repo's `.codex/hooks.json`, a soft `codex-hooks-untrusted` line tells you how to arm
-it; it never appears where Codex has never run.
+`scripts/horizon --brief` shows the current deadline counts, event gates and backup status.
+The demo decision with the review trigger `Gate: 30 real conversations logged` counts as an event
+gate. The backup reminder clears after your first verified backup.
 
 **Grok Build.** Run `grok --trust` at the repo root once per machine, then `grok inspect` to
 confirm hooks and agents load. Until the folder is trusted, Grok skips `.grok/hooks/` and
@@ -143,7 +149,7 @@ guard, not isolation. If you would rather have background agents isolated, chang
 
 | You want | Install |
 |---|---|
-| PDF proposals and invoices | node (any current LTS; both generators are JavaScript run by node) and Google Chrome (set `CHROME_BIN` if it is not in the default location; on Linux the generators also look for `google-chrome`, `google-chrome-stable`, `chromium` and `chromium-browser` on the default paths) |
+| PDF proposals and invoices | Node (any current LTS) and Google Chrome or Chromium. Set `CHROME_BIN` to the browser executable to select it. Proposals also accept `--chrome <path>` and try that first. The Windows defaults are `Google/Chrome/Application/chrome.exe` under `ProgramFiles`, then `ProgramFiles(x86)`, then `LOCALAPPDATA`. On Linux the generators search the default paths for `google-chrome`, `google-chrome-stable`, `chromium` and `chromium-browser`. |
 | `scripts/pdf-check` validation | poppler: `brew install poppler` on macOS, your distribution's `poppler-utils` package on Linux |
 | The legacy `.docx` generators | `npm install docx` at the repo root |
 | Encrypted off-site backup | `rclone`, configured with a remote (`gdrive:Backups` by default, override with `OPERATOR_OS_BACKUP_REMOTE`), then `scripts/backup-sensitive --init` once to mint the Keychain passphrase. Every other mode reads that passphrase and fails loudly if it is missing. On Linux there is no Keychain: set `OPERATOR_OS_BACKUP_PASSPHRASE_FILE` to a 0600 file outside the repo (for example `~/.config/operator-os/backup-pass`), run `scripts/backup-sensitive --init` once with it set to mint the passphrase into that file, and use a cloud remote of your own; `--ask-pass` types the passphrase instead of reading any store. |
@@ -152,8 +158,19 @@ guard, not isolation. If you would rather have background agents isolated, chang
 | Drafting through an outside model (`scripts/llm-draft`) | `KIMI_API_KEY` or `MOONSHOT_API_KEY` (kimi) or `DEEPSEEK_API_KEY` (deepseek) in `.env.local`, as the script's header documents. Agents never open `.env.example`, so read it yourself and add any of these names it does not list yet. Prompt text goes to the provider you pick. |
 | Media transcripts (`scripts/transcribe-media`, `scripts/scan-transcript-loops`) | An Apple Silicon Mac, `uv` (for `uvx`, which runs the pinned `mlx-whisper` engine) and `ffmpeg` (for `ffprobe`). No key: transcription runs locally. |
 | PDF text as evidence (`scripts/extract-pdf-text`) | poppler, the same install as `scripts/pdf-check`. |
-| A net-growth line budget on agent coding sessions | `python3 skills/run-coding-session/scripts/install_loc_budget.py`, run by you, never by an agent or onboarding (`--check` reports what is missing and changes nothing). It edits user-level files outside this repo (`~/.claude/CLAUDE.md`, `~/.claude/settings.json`, `~/.codex/AGENTS.md`, `~/.codex/hooks.json`), backing each up first, and the Codex hooks run only after you trust them in `/hooks`. |
+| A net-growth line budget on agent coding sessions | First setup asks for a number (300 by default) or a decline. Record or change the answer with `python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by NAME` or `--decline --by NAME`. Commit `knowledge/ops/loc-budget.json`. Use `--check` to inspect the wiring. |
 | Always-on bots on a self-hosted Rakazo server, working in a clone of this repo (`scripts/rakazo-host`, `scripts/agent-git`) | A Linux host with Docker that stays on (WSL2 counts). Follow [the Rakazo how-to](docs/rakazo.md) step by step, in its order, and read its limits. |
+
+Claude Code and Codex run `scripts/loc-budget-ensure` at session start. With no record, it prompts
+the agent to ask for a decision. With approval, it wires the host directories present on the machine.
+Claude Code uses `~/.claude/CLAUDE.md` and `~/.claude/settings.json`. Codex uses `AGENTS.md` and
+`hooks.json` under `CODEX_HOME` when set, otherwise under `~/.codex`. Trust the new user-level
+Codex hooks in `/hooks`. A recorded decline silences existing budget hooks. Grok Build has no
+session-start budget prompt.
+
+If neither host folder exists, an approved ensure prints `Line budget: no host folder found.` and
+exits 0. The installer's `--check` prints the same line and exits 1. When you change a recorded
+decision, the first copy is kept beside it as `loc-budget.json.bak-loc-budget`.
 
 ---
 
@@ -362,13 +379,19 @@ scripts/sync-agent-adapters --write
 
 That regenerates every generated surface: the three agent entrypoints `AGENTS.md`, `GEMINI.md`
 and `.github/copilot-instructions.md`, the two daily-log skill views, the three thin Claude
-commands `.claude/commands/standup.md`, `eod.md` and `weekly.md`, and one thin skill adapter per
-skill under both `.agents/skills/<name>/` and `.claude/skills/<name>/` (the `skill_adapters` rows in
-`ai/AGENT_ROUTES.json`; 66 surfaces in total as shipped). **Never hand-edit any of them.**
+commands `.claude/commands/standup.md`, `eod.md` and `weekly.md`, and one thin adapter for every
+other skill under both `.agents/skills/<name>/` and `.claude/skills/<name>/` (the `skill_adapters` rows in
+`ai/AGENT_ROUTES.json`; 80 surfaces in total as shipped). **Never hand-edit any of them.**
 `repo-doctor` blocks a commit when they drift from what the generator would produce.
 `scripts/sync-agent-adapters --check` is the read-only version and prints
 `agent-adapters: clean (N generated surfaces)` when nothing has drifted, where N is the count of
-rows in the registry.
+paths listed under `generated_surfaces` in the registry.
+
+In a Windows checkout, `--write` also repairs the Git index modes of the tracked generator
+(`100755`) and its tracked generated files (`100644`). It preserves their staged content.
+If only the generator and `AGENTS.md` have the wrong modes, it prints
+`agent-adapters: updated scripts/sync-agent-adapters, AGENTS.md`. A second run on the shipped
+tree prints `agent-adapters: clean (80 generated surfaces)`. Stage any regenerated content by path.
 
 There is deliberately no `.claude/commands/plan.md`. Claude Code owns `/plan` as its built-in plan
 mode, so the generator skips that one file and planning routes through a natural-language alias
@@ -531,12 +554,9 @@ shows ten lines and `dead-pointer: …and 2 more`. Rerun it as you clear them. T
 rewrite queue, and every entry is a real edit: these files describe the demo operation in prose,
 so replacing the path alone leaves a sentence about somebody else's clients.
 
-The finish line is exact and reachable: **`repo-doctor: clean`**, with no soft lines at all. Section 2
-done, this section done, the queue worked, one real row left in `ai/TOMBSTONES.md` (above) and
-`scripts/money` rerun gets you there. That state means
-the payment-details file exists, the registers parse, the cash rollup was regenerated from your own
-numbers, and nothing points at a file that is gone. Anything still printing after that is about your
-content, not about the demo, and worth reading rather than dismissing.
+For a completed rebrand, aim for **`repo-doctor: clean`**. Finish the rewrite queue, keep one real
+row in `ai/TOMBSTONES.md` as described above, and rerun `scripts/money` on your own registers.
+Read any remaining warnings for the file or machine setting that needs attention.
 
 `scripts/horizon` clears in the same pass. Immediately after the delete block it reports 0 overdue
 and 0 upcoming, because every demo `**Due:**` line lived in a file you just removed. One line
@@ -630,7 +650,7 @@ permanent. All three ways of getting it wrong are HARD violations that name the 
 `allow-syntax` on a malformed line. The syntax case skips only that line, so one typo cannot switch
 the scanner off for everything under it.
 
-Two more things about it that are easy to get wrong:
+Three details matter when using an exception.
 
 1. The entry is read from the **pushing checkout**, not from the commit it excuses. So an entry added
    in a later commit does clear an older commit in the same push range. That is the remedy when a
@@ -638,6 +658,22 @@ Two more things about it that are easy to get wrong:
 2. `git commit --no-verify` skips the staged check for one commit only. The push-time range scan is
    what catches it. `git push --no-verify` excuses nothing and skips everything, so it is strictly
    the worse tool.
+3. On a first push to an empty remote, this release's full history exceeds the hook's 50-commit cap.
+   Split it at ancestor commits so each push introduces at most 50 commits. Count the first batch
+   with `git rev-list --count <first-sha>` and each later one with
+   `git rev-list --count <previous-sha>..<next-sha>`. Push each intermediate tip in order with
+   `git push <remote> <sha>:refs/heads/main`, then push your branch.
+
+   Once a batch fits, the scan can report `agent-adapter-check-broken` on older template commits
+   whose registries the current generator rejects. For those historical registries, add this dated
+   line to the pushing checkout's `.repo-doctor-allow` before retrying the batch.
+
+   ```
+   agent-adapter-check-broken scripts/sync-agent-adapters reason=first push of the template history expires=YYYY-MM-DD
+   ```
+
+   Use an expiry a few days out. The hook scans every commit in each batch. Remove the uncommitted
+   line once the affected history has landed.
 
 ---
 
@@ -716,13 +752,19 @@ turn. Writes nothing; ends with a non-authorizing `CHAT-ONLY SURVIVES`, `DIES` o
 **call-debrief** - turns a call, transcript or recollection into eight evidence-bounded sections and
 routes durable facts and real commitments into their existing owner files. No transcript vault.
 
-**run-coding-session** - coding work in another repository, or a greenfield build: baseline first,
-a frozen task contract, executable gates, fresh-context evaluation. Its line budget is opt-in (see
-the optional table in section 2).
+**run-coding-session** - plans and builds substantial coding work, here, in another repository or
+greenfield: baseline first, a `grill-me` interview, a spec and tickets in the task folder, a frozen
+task contract, one fresh builder per ticket with a commit each, executable gates, and one
+fresh-context evaluation of the finished build. Not for a one- or two-file fix. Its line budget is
+installed only on your recorded approval, asked at first setup and wired at session start (see the
+optional table in section 2).
 
-**The vendored craft library** - 17 third-party reference skills for copy, page types, CRO, SEO and
-design-engineering. Reference tier: your doctrine, voice and pricing rules override anything they
-model. Provenance and licences in `skills/VENDORED.md`.
+**The vendored craft library** - 24 third-party reference skills for copy, page types, CRO, SEO,
+design-engineering, and planning and building code (`grill-me`, `grilling`, `to-spec`,
+`to-tickets`, `implement`, `tdd`, `setup-matt-pocock-skills`). Five are marked user-invoked.
+You can request them by name. Within `run-coding-session`, the spec step invokes `to-spec` and the
+breakdown step invokes `to-tickets`. The model can start `grilling` and `tdd` directly. Your doctrine,
+voice and pricing rules take precedence. See `skills/VENDORED.md` for provenance and corrections.
 
 ---
 
@@ -767,11 +809,11 @@ separates identity from machinery is the intended fix; it is not shipped.
    git fetch template --tags
    ```
 
-3. **Bring it in.** If your repo was cloned from the template, it shares history, so merge the
-   release tag:
+3. **Bring in the release.** For a clone with shared history, leave the merge pending so you can
+   verify and record the entire upgrade in one commit, even if Git could fast-forward.
 
    ```bash
-   git merge v2.3.0
+   git merge --no-ff --no-commit v2.4.0
    ```
 
    If your copy has no shared history (made with "Use this template", or copied as files), apply the
@@ -779,7 +821,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    both tags' files in your repo, so `-3` can fall back to a three-way merge per file:
 
    ```bash
-   git diff v2.2.0 v2.3.0 | git apply -3
+   git diff v2.3.0 v2.4.0 | git apply -3
    ```
 
 4. **Resolve conflicts by file class**, using the section 3 list of identity files:
@@ -787,29 +829,49 @@ separates identity from machinery is the intended fix; it is not shipped.
      `.github/`) takes the release side, unless you customised that file on purpose. Then re-apply
      your operator constants on top: the identity lines section 3 names inside `scripts/repo-doctor`,
      `scripts/money`, the generators and the other machinery files.
-   - **Identity and state** (`knowledge/`, `ai/`, `outputs/`, and the operator constants) keeps your
-     side. A release never knows your clients, prices or decisions.
+   - **Identity and state** (`knowledge/`, `ai/`, `outputs/`, and the operator constants) keeps
+     your side, with one exception. Merge `ai/AGENT_ROUTES.json` row by row so it includes both
+     your local skills and routes and those supplied by the release.
+
+   Stage resolved files by name. On Windows, check the hooks after either upgrade path.
+
+   ```bash
+   git ls-files --eol .githooks/
+   ```
+
+   If a hook shows `w/crlf`, make sure the index holds the hook contents you intend to keep.
+   Run both commands yourself, then repeat the check. Both hooks should show `w/lf`.
+
+   ```bash
+   rm .githooks/pre-commit .githooks/pre-push
+   git checkout-index -u -- .githooks/pre-commit .githooks/pre-push
+   ```
+
 5. **Re-run the rebrand sweep.** Run the `skills/onboard` prose sweep (its step D9) again over the
    merged tree, because a release can add a new place where your name is functional, not prose.
-   Check section 3d-bis and the release's Migration block for those places.
-6. **Verify.** Run these from the repo root, and fix anything they print before you commit:
+   Check section 3d-bis and apply the Migration items that affect your checkout.
+6. **Regenerate and verify.** On Windows, run `python scripts/sync-agent-adapters --write` after
+   the patch or merge. It repairs the Git index modes for the files it checks, including the
+   generator itself in a repository created from copied files. Run the sequence from the repo root
+   using `python` on Windows or `python3` on macOS and Linux.
 
    ```bash
-   scripts/repo-doctor
-   ```
-
-   ```bash
-   scripts/test-git-guard
-   ```
-
-   ```bash
-   scripts/sync-agent-adapters --write
+   python scripts/sync-agent-adapters --write
+   python scripts/sync-agent-adapters --check
+   python scripts/repo-doctor
+   python scripts/test-git-guard
    ```
 
 7. **Re-arm host trust.** If the release changed `.codex/hooks.json`, re-arm Codex hook trust in
-   `/hooks`; trust is per content hash, so the old grant no longer covers it. If it changed anything
-   under `.grok/`, run `grok --trust` at the repo root again.
-8. **Act on the Migration block**, then commit the upgrade as its own commit.
+   `/hooks`. If approving the line budget added user-level Codex hooks, trust those entries there
+   too. If the release changed anything under `.grok/`, run `grok --trust` at the repo root again.
+8. **Commit the verified upgrade.** Stage the rebrand, generated views and any migration edits by
+   path, including the budget record if you made one. Review `git diff --cached --stat` before
+   recording the upgrade.
+
+   ```bash
+   git commit -m "Upgrade Operator OS to v2.4.0"
+   ```
 
 #### Let your agent do it
 
@@ -818,18 +880,18 @@ Paste this into Claude Code or Codex from the repo root, with the version filled
 ```text
 Upgrade this Operator OS repo to template release vX.Y.Z. Work only in this repo, from its root, and never open any key file (the dot-env files).
 
-Rules first: my identity and state are mine, the template's machinery is theirs. Identity and state means CLAUDE.md's Who and How sections, everything under knowledge/, ai/ and outputs/, and every operator constant SETUP.md section 3 names (my name, business name, the OPERATOR constant in scripts/artifact-receipt-check, the plist labels, the money and backup constants). Machinery means scripts/, .claude/hooks/, .codex/, .grok/, skills/, .githooks/, .github/, the generators and the generated views. Do not push, do not delete knowledge, and stop and ask me before any step that would lose a line I wrote.
+Keep my identity and state in CLAUDE.md's Who and How sections, knowledge/, ai/, outputs/ and the operator constants in SETUP.md section 3 (my name, business name, the OPERATOR constant in scripts/artifact-receipt-check, the plist labels, the money and backup constants). Merge ai/AGENT_ROUTES.json row by row. Machinery includes scripts/, .claude/hooks/, .codex/, .grok/, skills/, .githooks/, .github/, the generators and the generated views. Do not push, do not delete knowledge, and stop and ask me before any step that would lose a line I wrote. On Windows, start each Python script through its interpreter (python scripts/<name>).
 
 Steps:
 1. Preflight. Confirm the tree is clean (git status). Create a safety branch from the current commit named pre-upgrade-vX.Y.Z. Run scripts/repo-doctor and scripts/test-git-guard and record their last lines as the baseline.
 2. Fetch the release. Add the remote if missing: git remote add template https://github.com/aidvgg/operator-os.git. Then git fetch template --tags. Confirm the tag vX.Y.Z exists and read the Migration block for that version in the template's CHANGELOG.md (git show vX.Y.Z:CHANGELOG.md).
-3. Merge. If this repo shares history with the template (git merge-base HEAD vX.Y.Z succeeds), run git merge vX.Y.Z. If it does not, apply the delta as a patch instead: git diff <previous tag I am on> vX.Y.Z | git apply -3.
-4. Resolve conflicts by file class. Machinery files take the release side unless I customised them on purpose; list any machinery file I changed before you overwrite it and ask. Identity and state files keep my side. For a file that holds both (CLAUDE.md, scripts/money, scripts/repo-doctor, the generators), keep my constants and take the release's logic, hunk by hunk. Never resolve by taking a whole side blindly.
+3. If git merge-base HEAD vX.Y.Z succeeds, run git merge --no-ff --no-commit vX.Y.Z. Otherwise apply the patch with git diff <previous tag I am on> vX.Y.Z | git apply -3.
+4. Resolve conflicts by file class. Machinery takes the release side unless I customised it. List any machinery file I changed and ask before overwriting it. Keep my identity and state. In ai/AGENT_ROUTES.json keep my rows and the release's rows. In mixed files (CLAUDE.md, scripts/money, scripts/repo-doctor, the generators), keep my constants and take the release logic hunk by hunk. Stage resolved files by name. On Windows run git ls-files --eol .githooks/ on either upgrade path. If a hook shows w/crlf, have me run the two repair commands in section 7 step 4 and check again.
 5. Re-run the rebrand. Follow skills/onboard/SKILL.md's rebrand sweep so any new place where the operator's name is functional gets my values. Grep the tree for the template's example name and business name afterwards; both must be gone from files I own.
-6. Regenerate and verify. Run python3 scripts/sync-agent-adapters --write, then python3 scripts/repo-doctor, python3 scripts/test-git-guard, and every scripts/test-* suite the release's CI workflow lists. Everything must be at or better than the baseline from step 1. Fix causes, never add allow entries.
-7. Re-arm hosts. If .codex/hooks.json changed, tell me to run codex at the repo root and accept the hook prompt. If .grok/ changed or is new, tell me to run grok --trust. If .claude/settings.json changed, say so.
-8. Apply the Migration block. Do each item it lists that applies to my data (for example a data-shape change in invoice or proposal JSON, or a new opt-in installer). Where an item needs a value only I have, such as a new key name, tell me exactly what to add and where, and do not add it yourself.
-9. Commit. One commit on my branch, message "Upgrade Operator OS to vX.Y.Z", listing conflicts you resolved and migration items you applied. Do not push; tell me the safety branch name so I can compare or revert.
+6. Apply the Migration items for my checkout. Ask for any value only I can supply, including my budget decision. Have me enter any secret locally.
+7. Regenerate and verify. After a Windows patch or merge run python scripts/sync-agent-adapters --write to repair the generated views and their index modes. Use python3 on macOS or Linux. Run the adapter --check, the doctor, the guard suite and the release's CI suites for this platform. Compare with the baseline from step 1. Fix causes without adding allow entries.
+8. Re-arm hosts. For a changed project .codex/hooks.json, have me open /hooks at the repo root. If approval added user-level Codex budget hooks, have me trust those too. If .grok/ changed or is new, tell me to run grok --trust. If .claude/settings.json changed, say so.
+9. Stage the upgrade paths by name, review the staged changes and run git commit -m "Upgrade Operator OS to vX.Y.Z". Report the safety branch name.
 
 Report: baseline and final gate lines, every conflicted file and how it was resolved, every machinery file I had customised, every migration item applied or handed to me, and anything you could not do.
 ```

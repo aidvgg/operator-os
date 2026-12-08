@@ -5,14 +5,15 @@
 - Baseline: `<path and captured commit>`
 - Base commit: `<commit>`
 - Risk: `LOW`, `MEDIUM`, or `HIGH`
+- Approved line budget N: `<net non-blank source lines for the whole build, if approved>`
 
 ## Objective
 
-<One observable outcome.>
+See [Solution in the spec](spec.md#solution).
 
 ## Non-goals
 
-- `<Explicit exclusion>`
+See [Out of Scope in the spec](spec.md#out-of-scope).
 
 ## Assumptions and unknowns
 

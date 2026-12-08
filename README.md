@@ -62,7 +62,7 @@ The template ships with a **fictional worked example** (Sam Rivera / Northwind L
 part of it can be run end to end on day one. The setup clears that demo and puts your
 business in its place.
 
-**Version:** 2.3.0. Changes per release: [`CHANGELOG.md`](CHANGELOG.md). The default branch is `main`.
+**Version:** 2.4.0. Changes per release: [`CHANGELOG.md`](CHANGELOG.md). The default branch is `main`.
 To install a new release over your own copy, follow [`SETUP.md`](SETUP.md#upgrades), section 7, Upgrades.
 
 ---
@@ -142,8 +142,9 @@ generated instruction views (`GEMINI.md`, `.github/copilot-instructions.md`) tha
 canonical files. `ai/AGENT_ROUTES.json` owns the routing; `scripts/sync-agent-adapters --write`
 generates `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, the daily-log workflow views,
 and one discovery adapter per skill under `.agents/skills/` and `.claude/skills/`; none of them is
-hand-edited, and `repo-doctor` blocks the commit if one drifts. Discovery is separate from
-ownership: a skill is owned by `skills/<name>/SKILL.md`, and the per-host adapters only point there.
+hand-edited, and `repo-doctor` blocks the commit if one drifts. Each skill adapter tells the agent
+to read its canonical `skills/<name>/SKILL.md` in full. For vendored skills, `CLAUDE.md` directs the
+agent to read `skills/VENDORED.md` alongside the skill and apply the relevant local corrections.
 
 ## Requirements
 
@@ -155,10 +156,11 @@ these for you and tells you what is missing.
 - **node** (any current LTS). Both PDF generators (`skills/proposal-creator` and
   `skills/invoice-creator`) are JavaScript run by node. `npm install` is needed only for the legacy
   `.docx` path.
-- **Google Chrome** or Chromium for the PDF generators. Both generators search the default macOS
-  and Linux install paths (`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`);
-  set `CHROME_BIN` when yours lives elsewhere. Both generators are run by **node** and need no
-  `npm install`.
+- **Google Chrome** or Chromium for the PDF generators. Set `CHROME_BIN` to choose an executable.
+  The proposal generator tries `--chrome <path>` first. On Windows both look for
+  `Google/Chrome/Application/chrome.exe` under `ProgramFiles`, `ProgramFiles(x86)` and
+  `LOCALAPPDATA`, in that order. They also check the standard macOS Chrome and Chromium apps and
+  the Linux paths for `google-chrome`, `google-chrome-stable`, `chromium` and `chromium-browser`.
 - **poppler** (`pdfinfo`, `pdftotext`, `pdffonts`) for `scripts/pdf-check`.
 - **rclone** plus a configured cloud remote, only if you use the encrypted off-site backup.
 - **Docker** on a Linux host that stays on, only if you use the optional Rakazo add-on
@@ -168,7 +170,8 @@ these for you and tells you what is missing.
 end. On Linux the launchd plists become cron lines (each scheduled script's docstring carries one), the
 backup passphrase comes from a file named by `OPERATOR_OS_BACKUP_PASSPHRASE_FILE` instead of the
 Keychain, and the `osascript` and `qlmanage` steps skip themselves with a one-line note; `SETUP.md`
-notes each. Native Windows is untested; use WSL.
+notes each. On native Windows the operator path (hooks, guards, doctor, adapter generator) runs
+under Git for Windows, as `SETUP.md` section 2 says; for the rest, use WSL.
 
 ## Running cost
 
@@ -192,7 +195,8 @@ What you are allowed to do with this code and these files.
 - The three redistributed font families: SIL Open Font License 1.1, text in
   `skills/FONT-LICENSES/OFL-1.1.txt`, copyright notices and provenance in
   `skills/FONT-LICENSES/NOTICE-fonts.md`.
-- Vendored third-party skills: per skill, as recorded in `skills/VENDORED.md`. Four are MIT with
-  the licence text in tree (`skills/LICENSE-mengto-skills`, `skills/NOTICE-mengto.md`); the rest
-  are recorded with the licence as evidenced, and where the only evidence is an upstream README
-  word the row says so rather than asserting MIT.
+- Vendored third-party skills: per skill, as recorded in `skills/VENDORED.md`. Eleven are MIT with
+  the licence text in tree (`skills/LICENSE-mengto-skills` and `skills/NOTICE-mengto.md` for four,
+  `skills/grilling/LICENSE` for the seven plan-and-build skills); the rest are recorded with the
+  licence as evidenced, and where the only evidence is an upstream README word the row says so
+  rather than asserting MIT.

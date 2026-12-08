@@ -485,7 +485,11 @@ function findChrome() {
     return process.env.CHROME_BIN;
   }
   // Same candidate list as the proposal generator; keep the two in step.
+  const windowsRoots = process.platform === 'win32'
+    ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+    : [];
   const candidates = [
+    ...windowsRoots.filter(Boolean).map(root => path.join(root, 'Google/Chrome/Application/chrome.exe')),
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/Applications/Chromium.app/Contents/MacOS/Chromium',
     '/usr/bin/google-chrome',
@@ -495,7 +499,8 @@ function findChrome() {
     '/snap/bin/chromium',
   ];
   const found = candidates.find((p) => fs.existsSync(p));
-  if (!found) fail('no Chrome/Chromium found (set CHROME_BIN to override; looked in the default macOS and Linux paths for google-chrome, google-chrome-stable, chromium, chromium-browser)');
+  const windowsNote = windowsRoots.length ? ' and the standard Windows Chrome locations' : '';
+  if (!found) fail(`no Chrome/Chromium found (set CHROME_BIN to override; looked in the default macOS and Linux paths for google-chrome, google-chrome-stable, chromium, chromium-browser${windowsNote})`);
   return found;
 }
 

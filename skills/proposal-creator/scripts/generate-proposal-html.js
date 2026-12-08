@@ -24,6 +24,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { execFileSync } = require('child_process');
 
 const ASSETS = path.join(__dirname, '..', 'assets');
@@ -483,11 +484,15 @@ console.log(`HTML written: ${htmlPath} (${(fs.statSync(htmlPath).size / 1024).to
 // ---------------------------------------------------------------- PDF ------
 if (flags.htmlOnly) process.exit(0);
 
-// --chrome, then CHROME_BIN, then the usual macOS and Linux install paths.
+// --chrome, then CHROME_BIN, then the standard install paths.
 // Same candidate list as the invoice generator; keep the two in step.
+const windowsRoots = process.platform === 'win32'
+  ? [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+  : [];
 const chromeCandidates = [
   flags.chrome,
   process.env.CHROME_BIN,
+  ...windowsRoots.filter(Boolean).map(root => path.join(root, 'Google/Chrome/Application/chrome.exe')),
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   '/Applications/Chromium.app/Contents/MacOS/Chromium',
   '/usr/bin/google-chrome',
@@ -498,7 +503,8 @@ const chromeCandidates = [
 ].filter(Boolean);
 const chrome = chromeCandidates.find((c) => fs.existsSync(c));
 if (!chrome) {
-  console.error('FAIL: no Chrome binary found (set CHROME_BIN or pass --chrome; looked in the default macOS and Linux paths for google-chrome, google-chrome-stable, chromium, chromium-browser). HTML was written; PDF was not.');
+  const windowsNote = windowsRoots.length ? ' and the standard Windows Chrome locations' : '';
+  console.error(`FAIL: no Chrome binary found (set CHROME_BIN or pass --chrome; looked in the default macOS and Linux paths for google-chrome, google-chrome-stable, chromium, chromium-browser${windowsNote}). HTML was written; PDF was not.`);
   process.exit(1);
 }
 
@@ -516,7 +522,7 @@ try {
     '--virtual-time-budget=10000',
     '--no-pdf-header-footer',
     `--print-to-pdf=${path.resolve(pdfPath)}`,
-    'file://' + path.resolve(htmlPath),
+    pathToFileURL(path.resolve(htmlPath)).href,
   ], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 45000 });
 } catch (e) {
   // Headless Chrome sometimes lingers after the PDF is fully written and the

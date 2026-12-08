@@ -1,0 +1,697 @@
+#!/usr/bin/env python3
+"""Windows behaviour of the two PreToolUse guards.
+
+Where the platform has no alarm signal (Windows), the guards evaluate in an
+isolated worker interpreter that is killed at a time budget. This suite proves:
+
+  1. the worker returns the same verdict and reason as an in-process call,
+  2. a stuck worker is killed and the call DENIES,
+  3. a failed worker, a malformed worker answer, or an answer without the
+     parent's per-call secret DENIES, a bare `null` included,
+  4. where the alarm signal exists, evaluation stays in process (no worker),
+  5. on Windows only: both hooks boot natively, route through the worker,
+     deny a stuck worker through the real hook, deny the backslash,
+     drive-letter and Git Bash (/c/...) spellings of a protected path, read
+     as POSIX paths first (parent segments, the Git Bash root, /proc/cygdrive),
+     and the 8.3 short name of a protected file (a dummy fixture in a temporary
+     directory), whole or inside a larger shell word, while a name that only
+     looks short is judged by its real name, ordinary commands stay allowed and
+     too many short-looking names fail closed, and deny when an interpreter
+     variable swaps the worker for a program that prints `null`, through
+     both hooks and scripts/agent-guard,
+  6. both real hooks give an envelope behind a UTF-8 byte-order mark (what a
+     Windows PowerShell pipe delivers) the verdict of the same envelope
+     without it, and still deny every other malformed input,
+  7. every Codex hook has a Windows command form free of POSIX-only syntax,
+     which Windows PowerShell parses (the parse check runs on Windows only),
+  8. the host hooks start the guards with `python3` alone, so on Windows the
+     doctor prints one soft line when `python3` is absent, the Microsoft Store
+     alias or older than 3.9, nothing when it is real, and nothing elsewhere,
+     and its probe of `python3` stays bounded when that program leaves a
+     child running.
+
+Sections 1 to 4 force the worker path by hiding the alarm signal, so they run
+on every platform; section 5 skips cleanly off Windows. No case reads a
+protected file: the guards compare path spellings, and the short-name cases
+only resolve the name of a dummy fixture.
+Run: scripts/test-windows-guards (python scripts/test-windows-guards on Windows).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB = os.path.join(ROOT, "scripts", "lib")
+HOOKS = os.path.join(ROOT, ".claude", "hooks")
+AGENT_GUARD = os.path.join(ROOT, "scripts", "agent-guard")
+sys.path.insert(0, LIB)
+
+from agent_guards import bounded, env, git  # noqa: E402
+
+NO_ALARM = SimpleNamespace()
+WINDOWS = os.name == "nt"
+
+CASES = (
+    ("check_git_command", ["git status"], {}, False),
+    ("check_git_command", ["git reset --hard"], {}, True),
+    ("evaluate_git_envelope",
+     [{"tool_name": "Bash", "tool_input": {"command": "git clean -fd"}}], {}, True),
+    ("check_env_command", ["git status"], {"project_root": ROOT}, False),
+    ("check_env_command", ["cat .env.local"], {"project_root": ROOT}, True),
+    ("check_env_tool", ["Read", {"file_path": ".env.local"}],
+     {"project_root": ROOT, "cwd": ROOT}, True),
+    ("evaluate_env_envelope",
+     [{"tool_name": "Read", "tool_input": {"file_path": "README.md"}}],
+     {"project_root": ROOT}, False),
+)
+
+
+def in_process(name, args, kwargs):
+    module = env if "_env_" in name else git
+    return getattr(module, name)(*args, **kwargs)
+
+
+def stuck_library(directory):
+    """A copy of scripts/lib whose worker entry sleeps past any budget."""
+    lib = os.path.join(directory, "scripts", "lib")
+    shutil.copytree(LIB, lib, ignore=shutil.ignore_patterns("__pycache__"))
+    with open(os.path.join(lib, "agent_guards", "bounded.py"), "a",
+              encoding="utf-8") as handle:
+        handle.write("\nWORKER_TIMEOUT_SECONDS = 0.5\n\n\n"
+                     "def _worker_main():\n    import time\n    time.sleep(30)\n")
+    return lib
+
+
+class WorkerTest(unittest.TestCase):
+    def test_worker_matches_in_process_verdicts(self):
+        for name, args, kwargs, denied in CASES:
+            with self.subTest(name=name, args=args):
+                expected = in_process(name, args, kwargs)
+                self.assertEqual(denied, bool(expected))
+                with mock.patch.object(bounded, "signal", NO_ALARM), \
+                        mock.patch.object(bounded.subprocess, "run",
+                                          wraps=subprocess.run) as run:
+                    got = bounded.evaluate(name, *args, **kwargs)
+                self.assertEqual(1, run.call_count)
+                self.assertEqual(denied, bool(got))
+                if denied:
+                    self.assertEqual(expected.reason, got.reason)
+                    self.assertEqual(expected.rule, got.rule)
+
+    def test_stuck_worker_is_killed_and_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-worker-timeout-") as temp:
+            stuck_module = os.path.join(stuck_library(temp), "agent_guards", "bounded.py")
+            for name, args, kwargs, _ in (CASES[0], CASES[3]):
+                with self.subTest(name=name):
+                    started = time.monotonic()
+                    with mock.patch.object(bounded, "signal", NO_ALARM), \
+                            mock.patch.object(bounded, "__file__", stuck_module), \
+                            mock.patch.object(bounded, "WORKER_TIMEOUT_SECONDS", 0.5):
+                        denied = bounded.evaluate(name, *args, **kwargs)
+                    self.assertTrue(denied)
+                    self.assertEqual("fail-closed", denied.rule)
+                    self.assertIn("too large to check in time", denied.reason)
+                    self.assertIn("failing closed", denied.reason)
+                    self.assertLess(time.monotonic() - started, 10)
+
+    def test_failed_worker_or_malformed_answer_denies(self):
+        answers = [(1, "null", False), (1, "", False), (0, "", False),
+                   (0, "not json", False), (0, None, True)]
+        for decision in ({}, False, [], {"reason": "", "rule": None},
+                         {"reason": "x", "rule": 3}, {"reason": "x", "rule": None, "extra": 1}):
+            answers.append((0, json.dumps(decision), False))
+            answers.append((0, decision, True))
+
+        for code, output, framed in answers:
+            def reply(*_args, **call):
+                body = output
+                if framed:
+                    secret = json.loads(call["input"])[0]
+                    body = json.dumps({"secret": secret, "deny": output})
+                return SimpleNamespace(returncode=code, stdout=body, stderr="")
+
+            for name, args, kwargs, _ in (CASES[0], CASES[3]):
+                with self.subTest(code=code, output=output, framed=framed, name=name), \
+                        mock.patch.object(bounded, "signal", NO_ALARM), \
+                        mock.patch.object(bounded.subprocess, "run", side_effect=reply):
+                    denied = bounded.evaluate(name, *args, **kwargs)
+                    if framed and output is None:
+                        self.assertIsNone(denied)
+                        continue
+                    self.assertTrue(denied)
+                    self.assertEqual("fail-closed", denied.rule)
+                    self.assertIn("guard worker failed", denied.reason)
+
+    def test_answer_without_the_call_secret_denies(self):
+        def worker(answer):
+            def run(*_args, **kwargs):
+                secret = json.loads(kwargs["input"])[0]
+                return SimpleNamespace(returncode=0, stdout=answer(secret), stderr="")
+            return run
+
+        def framed(secret, deny=None, **extra):
+            return json.dumps(dict({"secret": secret, "deny": deny}, **extra))
+
+        answers = (
+            lambda secret: "null",
+            lambda secret: "null\r\n",
+            lambda secret: '{"reason": "x", "rule": null}',
+            lambda secret: framed(None),
+            lambda secret: framed(""),
+            lambda secret: framed("0" * len(secret)),
+            lambda secret: framed(secret[:-1]),
+            lambda secret: framed(secret.upper() if secret != secret.upper() else secret + "0"),
+            lambda secret: json.dumps({"deny": None}),
+            lambda secret: framed(secret, unexpected=1),
+            lambda secret: framed(secret, deny={"reason": "", "rule": None}),
+            lambda secret: framed(secret, deny=[]),
+            lambda secret: framed(secret) + "\nnull",
+            lambda secret: "null\n" + framed(secret),
+            lambda secret: json.dumps([secret, None]),
+        )
+        for index, answer in enumerate(answers):
+            for name, args, kwargs, _ in (CASES[0], CASES[3]):
+                with self.subTest(answer=index, name=name), \
+                        mock.patch.object(bounded, "signal", NO_ALARM), \
+                        mock.patch.object(bounded.subprocess, "run", side_effect=worker(answer)):
+                    denied = bounded.evaluate(name, *args, **kwargs)
+                    self.assertTrue(denied)
+                    self.assertEqual("fail-closed", denied.rule)
+                    self.assertIn("guard worker failed", denied.reason)
+        for name, args, kwargs, _ in (CASES[0], CASES[3]):
+            with self.subTest(answer="carries the secret", name=name), \
+                    mock.patch.object(bounded, "signal", NO_ALARM), \
+                    mock.patch.object(bounded.subprocess, "run",
+                                      side_effect=worker(lambda secret: framed(secret) + "\r\n")):
+                self.assertIsNone(bounded.evaluate(name, *args, **kwargs))
+
+    def test_each_call_hands_the_worker_a_fresh_secret(self):
+        seen = []
+        with mock.patch.object(bounded, "signal", NO_ALARM), \
+                mock.patch.object(bounded.subprocess, "run", wraps=subprocess.run) as run:
+            for _ in range(3):
+                self.assertIsNone(bounded.evaluate("check_git_command", "git status"))
+        for call in run.call_args_list:
+            secret = json.loads(call.kwargs["input"])[0]
+            self.assertIsInstance(secret, str)
+            self.assertGreaterEqual(len(secret), 32)
+            self.assertNotIn(secret, " ".join(call.args[0]))
+            seen.append(secret)
+        self.assertEqual(3, len(set(seen)))
+
+    def test_worker_that_cannot_start_denies(self):
+        with mock.patch.object(bounded, "signal", NO_ALARM), \
+                mock.patch.object(bounded.subprocess, "run", side_effect=OSError("boom")):
+            denied = bounded.evaluate("check_git_command", "git status")
+        self.assertEqual("fail-closed", denied.rule)
+        self.assertIn("guard worker failed", denied.reason)
+
+    @unittest.skipUnless(hasattr(__import__("signal"), "SIGALRM"),
+                         "platform has no alarm signal")
+    def test_alarm_platform_evaluates_in_process(self):
+        with mock.patch.object(bounded.subprocess, "run",
+                               side_effect=AssertionError("worker started")):
+            for name, args, kwargs, denied in CASES:
+                with self.subTest(name=name, args=args):
+                    got = bounded.evaluate(name, *args, **kwargs)
+                    expected = in_process(name, args, kwargs)
+                    self.assertEqual(denied, bool(got))
+                    self.assertEqual(getattr(expected, "reason", None),
+                                     getattr(got, "reason", None))
+
+
+def run_hook(hook_path, payload, env=None):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    result = subprocess.run([sys.executable, hook_path], input=payload,
+                            capture_output=True, timeout=60, env=env)
+    if result.returncode != 0:
+        raise AssertionError("hook exited %d: %s" % (result.returncode, result.stderr))
+    if not result.stdout.strip():
+        return "allow", ""
+    response = json.loads(result.stdout.decode("utf-8"))["hookSpecificOutput"]
+    return response["permissionDecision"], response["permissionDecisionReason"]
+
+
+BOM = b"\xef\xbb\xbf"
+HOOK_CASES = (
+    ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
+                            "tool_input": {"command": "echo hi"}}, "allow", ""),
+    ("deny-env-access.py", {"tool_name": "Read", "cwd": ROOT,
+                            "tool_input": {"file_path": ".env.local"}},
+     "deny", ".env files hold live API keys"),
+    ("deny-destructive-git.py", {"tool_name": "Bash",
+                                 "tool_input": {"command": "git status"}}, "allow", ""),
+    ("deny-destructive-git.py", {"tool_name": "Bash",
+                                 "tool_input": {"command": "git reset --hard"}},
+     "deny", "destructive-git guard"),
+)
+
+
+class HookInputTest(unittest.TestCase):
+    """A Windows PowerShell pipe puts a UTF-8 byte-order mark before hook input."""
+
+    def test_git_requires_an_object_envelope(self):
+        hook = os.path.join(HOOKS, "deny-destructive-git.py")
+        for prefix in (b"", BOM):
+            with self.subTest(prefix=prefix, body=b"{}"):
+                self.assertEqual(("allow", ""), run_hook(hook, prefix + b"{}"))
+            for body in (b"[]", b"null", b"false", b"2", b'"x"'):
+                with self.subTest(prefix=prefix, body=body):
+                    verdict, reason = run_hook(hook, prefix + body)
+                    self.assertEqual("deny", verdict)
+                    self.assertIn("malformed hook input", reason)
+
+    def test_marked_envelope_gets_the_unmarked_verdict(self):
+        for hook, envelope, verdict, reason in HOOK_CASES + (
+                ("deny-env-access.py", {}, None, None),
+                ("deny-destructive-git.py", {}, None, None)):
+            body = json.dumps(envelope).encode("utf-8")
+            with self.subTest(hook=hook, envelope=envelope):
+                plain = run_hook(os.path.join(HOOKS, hook), body + b"\r\n")
+                marked = run_hook(os.path.join(HOOKS, hook), BOM + body + b"\r\n")
+                self.assertEqual(plain, marked)
+                if verdict is not None:
+                    self.assertEqual(verdict, marked[0])
+                    self.assertIn(reason, marked[1])
+                    self.assertNotIn("malformed hook input", marked[1])
+
+    def test_other_malformed_input_still_denies(self):
+        git_status = b'{"tool_name": "Bash", "tool_input": {"command": "git status"}}'
+        bodies = (
+            b"",
+            BOM,
+            BOM + b"{",
+            BOM + BOM + git_status,
+            b"{" + BOM + git_status[1:],
+            git_status.replace(b"status", b"status\xff"),
+            BOM + git_status.replace(b"status", b"status\xc3"),
+            b"\xff\xfe" + git_status.decode("ascii").encode("utf-16-le"),
+        )
+        for hook in ("deny-env-access.py", "deny-destructive-git.py"):
+            for body in bodies:
+                with self.subTest(hook=hook, body=body):
+                    got, why = run_hook(os.path.join(HOOKS, hook), body)
+                    self.assertEqual("deny", got)
+                    self.assertIn("malformed hook input", why)
+
+
+def codex_hooks():
+    with open(os.path.join(ROOT, ".codex", "hooks.json"), encoding="utf-8") as handle:
+        config = json.load(handle)
+    for event, blocks in config["hooks"].items():
+        for block in blocks:
+            for hook in block["hooks"]:
+                yield event, hook
+
+
+def powershell_parse_errors(command):
+    script = ("$e = $null; [void][System.Management.Automation.Language.Parser]::"
+              "ParseInput([Console]::In.ReadToEnd(), [ref]$null, [ref]$e); $e.Count")
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                             script], input=command, capture_output=True, text=True,
+                            timeout=60)
+    return int(result.stdout.strip())
+
+
+class CodexWindowsCommandTest(unittest.TestCase):
+    def test_every_codex_hook_has_a_windows_form(self):
+        hooks = list(codex_hooks())
+        self.assertEqual(5, len(hooks))
+        for event, hook in hooks:
+            posix, windows = hook["command"], hook.get("commandWindows", "")
+            with self.subTest(event=event, command=posix):
+                self.assertEqual(posix.split("||")[0].replace(" 2>&1", "").rstrip(),
+                                 windows.replace("; exit 0", ""))
+                self.assertNotIn("||", windows)
+                self.assertNotIn("2>&1", windows)
+                self.assertEqual(posix.endswith("|| true"), windows.endswith("; exit 0"))
+
+    @unittest.skipUnless(WINDOWS and shutil.which("powershell.exe"), "Windows PowerShell")
+    def test_windows_powershell_parses_every_windows_form(self):
+        for event, hook in codex_hooks():
+            with self.subTest(event=event, command=hook["commandWindows"]):
+                self.assertEqual(0, powershell_parse_errors(hook["commandWindows"]))
+        self.assertGreater(powershell_parse_errors(
+            'python3 "x" 2>&1 || true'), 0, "the parser check cannot see the defect")
+
+
+DOCTOR = os.path.join(ROOT, "scripts", "repo-doctor")
+GUARD_PYTHON3 = "guard-python3: the agent guards are started with `python3`"
+CANNOT_CONFIRM = "the doctor could not confirm that `python3` is a real Python 3.9 or newer"
+
+
+def fake_python3(directory, body):
+    """A `python3` on PATH that runs `body` (a batch or sh line) instead of Python."""
+    os.makedirs(directory)
+    name = os.path.join(directory, "python3.cmd" if WINDOWS else "python3")
+    with open(name, "w", encoding="ascii", newline="\r\n" if WINDOWS else "\n") as handle:
+        handle.write(("@echo off\n" if WINDOWS else "#!/bin/sh\n") + body + "\n")
+    os.chmod(name, 0o755)
+    return directory
+
+
+class DoctorGuardPython3Test(unittest.TestCase):
+    """The host hooks start the agent guards with `python3` alone; on Windows the doctor
+    says so when `python3` is not a real Python 3.9 or newer."""
+
+    def doctor(self, path_dirs):
+        with tempfile.TemporaryDirectory(prefix="doctor-python3-") as temp:
+            subprocess.run(["git", "init", "-q", temp], check=True)
+            git_dir = os.path.dirname(shutil.which("git"))
+            result = subprocess.run(
+                [sys.executable, DOCTOR, "--uncached"], cwd=temp, capture_output=True,
+                text=True, timeout=120,
+                env=dict(os.environ, PATH=os.pathsep.join(path_dirs + [git_dir])))
+        lines = [line for line in result.stdout.splitlines() if GUARD_PYTHON3 in line]
+        return result.returncode, lines, result.stdout + result.stderr
+
+    def test_line_follows_whether_python3_is_real(self):
+        with tempfile.TemporaryDirectory(prefix="python3-shims-") as temp:
+            launch = '"%s" %s' % (sys.executable, "%*" if WINDOWS else '"$@"')
+            real = fake_python3(os.path.join(temp, "real"), launch if WINDOWS else "exec " + launch)
+            stub = fake_python3(os.path.join(temp, "stub"),
+                                "echo Python was not found & exit /b 49" if WINDOWS
+                                else "echo Python was not found; exit 49")
+            old = fake_python3(os.path.join(temp, "old"), "echo %d" % 0x030800F0)
+            code, lines, output = self.doctor([real])
+            self.assertEqual([], lines, output)
+            cases = [("absent", []), ("store alias stub", [stub]), ("too old", [old])]
+            store = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps")
+            if WINDOWS and os.path.isfile(os.path.join(store, "python3.exe")):
+                cases.append(("this machine's store alias", [store]))
+            for name, path_dirs in cases:
+                with self.subTest(python3=name):
+                    got_code, lines, output = self.doctor(path_dirs)
+                    self.assertEqual(code, got_code, output)
+                    self.assertEqual(1 if WINDOWS else 0, len(lines), output)
+                    if WINDOWS:
+                        self.assertIn(CANNOT_CONFIRM, lines[0])
+
+    def test_probe_is_bounded_when_python3_leaves_a_child_running(self):
+        with tempfile.TemporaryDirectory(prefix="python3-shims-") as temp:
+            launch = '"%s" %s' % (sys.executable, "%*" if WINDOWS else '"$@"')
+            real = fake_python3(os.path.join(temp, "real"), launch if WINDOWS else "exec " + launch)
+            # The child outlives the killed `python3` and keeps its output handle open for 40 s.
+            sleeper = '"%s" -c "import time; time.sleep(40)"' % sys.executable
+            linger = fake_python3(os.path.join(temp, "linger"),
+                                  'cd /d "%TEMP%"\n' + sleeper if WINDOWS else sleeper)
+            started = time.monotonic()
+            code, lines, output = self.doctor([real])
+            baseline = time.monotonic() - started
+            self.assertEqual([], lines, output)
+            started = time.monotonic()
+            got_code, lines, output = self.doctor([linger])
+            took = time.monotonic() - started
+            self.assertEqual(code, got_code, output)
+            self.assertEqual(1 if WINDOWS else 0, len(lines), output)
+            if WINDOWS:
+                self.assertIn(CANNOT_CONFIRM, lines[0])
+            # The stated bound is 5 s; the rest is slack for a loaded machine, well short of 40 s.
+            self.assertLess(took, baseline + 5 + 10, output)
+
+
+def short_path(path):
+    """The 8.3 spelling of an existing path, or the path itself without one."""
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = ctypes.windll.kernel32.GetShortPathNameW(path, buffer, len(buffer))
+    return buffer.value if 0 < size < len(buffer) else path
+
+
+@unittest.skipUnless(WINDOWS, "native Windows hook boot and path spellings")
+class NativeWindowsTest(unittest.TestCase):
+    def test_hooks_boot_and_route_through_the_worker(self):
+        for hook, envelope, verdict, reason in HOOK_CASES:
+            with self.subTest(hook=hook, envelope=envelope):
+                got, why = run_hook(os.path.join(HOOKS, hook), json.dumps(envelope))
+                self.assertEqual(verdict, got)
+                self.assertIn(reason, why)
+        for hook in ("deny-env-access.py", "deny-destructive-git.py"):
+            with self.subTest(hook=hook, envelope="malformed"):
+                got, why = run_hook(os.path.join(HOOKS, hook), "not json")
+                self.assertEqual("deny", got)
+                self.assertIn("malformed hook input", why)
+
+    def test_hook_with_a_stuck_worker_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-hook-timeout-") as temp:
+            stuck_library(temp)
+            os.makedirs(os.path.join(temp, ".git"))
+            os.makedirs(os.path.join(temp, ".claude", "hooks"))
+            for hook in ("deny-env-access.py", "deny-destructive-git.py"):
+                with self.subTest(hook=hook):
+                    copied = os.path.join(temp, ".claude", "hooks", hook)
+                    shutil.copy2(os.path.join(HOOKS, hook), copied)
+                    started = time.monotonic()
+                    got, why = run_hook(copied, json.dumps(
+                        {"tool_name": "Bash", "tool_input": {"command": "git status"}}))
+                    self.assertEqual("deny", got)
+                    self.assertIn("too large to check in time", why)
+                    self.assertLess(time.monotonic() - started, 10)
+
+    def test_interpreter_variables_that_swap_the_worker_deny(self):
+        # Either variable replaces sys.executable, which starts the worker, so `-I` on the
+        # worker cannot help. A program that prints `null` was read as allow before the secret.
+        with tempfile.TemporaryDirectory(prefix="guard-null-worker-") as temp:
+            null_worker = os.path.join(temp, "null-worker.cmd")
+            with open(null_worker, "w", encoding="ascii", newline="\r\n") as handle:
+                handle.write("@echo null\n")
+            hook_cases = (
+                ("deny-env-access.py", {"tool_name": "Read", "cwd": ROOT,
+                                        "tool_input": {"file_path": ".env.local"}}),
+                ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
+                                        "tool_input": {"command": "cat .e*"}}),
+                ("deny-env-access.py", {"tool_name": "Bash", "cwd": ROOT,
+                                        "tool_input": {"command": "echo hi"}}),
+                ("deny-destructive-git.py", {"tool_name": "Bash",
+                                             "tool_input": {"command": "git reset --hard"}}),
+                ("deny-destructive-git.py", {"tool_name": "Bash",
+                                             "tool_input": {"command": "git push --force"}}),
+                ("deny-destructive-git.py", {"tool_name": "Bash",
+                                             "tool_input": {"command": "git status"}}),
+            )
+            cli_cases = (["git", "--command", "git reset --hard"],
+                         ["git", "--command", "git status"],
+                         ["env", "--path", ".env.local"],
+                         ["env", "--command", "cat .env.local"])
+            for variable in ("__PYVENV_LAUNCHER__", "PYTHONEXECUTABLE"):
+                swapped = dict(os.environ, **{variable: null_worker})
+                probe = subprocess.run([sys.executable, "-c", "import sys; print(sys.executable)"],
+                                       env=swapped, capture_output=True, text=True, timeout=60)
+                if os.path.normcase(probe.stdout.strip()) != os.path.normcase(null_worker):
+                    with self.subTest(variable=variable):
+                        self.skipTest("this Python ignores the variable, so it cannot swap the worker")
+                    continue
+                for hook, envelope in hook_cases:
+                    with self.subTest(variable=variable, hook=hook, envelope=envelope):
+                        got, why = run_hook(os.path.join(HOOKS, hook), json.dumps(envelope),
+                                            env=swapped)
+                        self.assertEqual("deny", got)
+                        self.assertIn("guard worker failed", why)
+                for args in cli_cases:
+                    with self.subTest(variable=variable, cli=args):
+                        result = subprocess.run([sys.executable, AGENT_GUARD, *args], env=swapped,
+                                                capture_output=True, text=True, timeout=60)
+                        self.assertEqual(1, result.returncode, result.stderr)
+                        self.assertIn("guard worker failed", result.stderr)
+        for args, code in ((cli_cases[0], 1), (cli_cases[1], 0), (cli_cases[2], 1),
+                           (cli_cases[3], 1)):
+            with self.subTest(cli=args, worker="real"):
+                result = subprocess.run([sys.executable, AGENT_GUARD, *args],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(code, result.returncode, result.stderr)
+                self.assertNotIn("failing closed", result.stderr)
+
+    def test_backslash_and_drive_letter_spellings_deny(self):
+        commands = [
+            'ls "%s"\\.e*' % ROOT,
+            'ls "%s\\.claude\\..\\.e*"' % ROOT,
+            "cat '%s'/.e*" % ROOT.replace("\\", "/"),
+        ]
+        short = short_path(ROOT)
+        if short != ROOT:
+            commands.append('ls "%s\\.e*"' % short)
+            commands.append("ls %s\\.claude/../.e*" % short)
+        for command in commands:
+            with self.subTest(command=command):
+                denied = bounded.evaluate("check_env_command", command, project_root=ROOT)
+                self.assertTrue(denied)
+                self.assertIsNone(denied.rule, denied.reason)
+        for command in ('ls "%s"\\docs\\*.md' % ROOT, "git status"):
+            with self.subTest(command=command):
+                self.assertIsNone(
+                    bounded.evaluate("check_env_command", command, project_root=ROOT))
+
+    def test_git_bash_drive_spellings_deny(self):
+        # Git Bash spells C:/x as /c/x; Cygwin and some MSYS setups as /cygdrive/c/x.
+        fwd = ROOT.replace("\\", "/")
+        rest = fwd[2:]
+        for prefix in ("/" + fwd[0].lower(), "/" + fwd[0].upper(),
+                       "/cygdrive/" + fwd[0].lower()):
+            for command in ('cat "%s%s"/.e*' % (prefix, rest),
+                            'cd "%s%s/scripts" && cat ../.e*' % (prefix, rest),
+                            "cd %s%s; cat ./.e*" % (prefix, rest),
+                            'cd %s; cat "%s"/.e*' % (prefix, rest[1:]),
+                            'ls "%s%s/.claude/../.e*"' % (prefix, rest)):
+                with self.subTest(command=command):
+                    denied = bounded.evaluate("check_env_command", command, project_root=ROOT)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+            for command in ('ls "%s%s"/docs/*.md' % (prefix, rest),
+                            'cd "%s%s/scripts" && ls ../docs/*.md' % (prefix, rest)):
+                with self.subTest(command=command):
+                    self.assertIsNone(
+                        bounded.evaluate("check_env_command", command, project_root=ROOT))
+
+    def test_git_bash_paths_are_read_as_posix_paths_first(self):
+        # Git Bash resolves . and .. from its own root before it maps /c/ to C:/.
+        fwd = ROOT.replace("\\", "/")
+        drive, rest = fwd[0].lower(), fwd[2:]
+        for command in ('cat "/%s/../%s%s"/.e*' % (drive, drive, rest),
+                        'cat "/%s/%s/../../%s%s"/.e*' % (drive, "Users", drive, rest),
+                        'cd /; cat %s/"%s"/.e*' % (drive, rest),
+                        'cat /usr/bin/../../%s"%s"/.e*' % (drive, rest),
+                        'cat "/proc/cygdrive/%s%s"/.e*' % (drive, rest),
+                        'cd /usr; cd ../%s; cat ".%s"/.e*' % (drive, rest)):
+            with self.subTest(command=command):
+                denied = bounded.evaluate("check_env_command", command, project_root=ROOT)
+                self.assertTrue(denied)
+                self.assertIsNone(denied.rule, denied.reason)
+        for command in ("ls /%s/Users" % drive, "git log HEAD~1", "cat /tmp/x",
+                        'cd "/%s%s" && git status' % (drive, rest), "cd /; ls",
+                        'cat "/%s/../%s%s"/docs/*.md' % (drive, drive, rest)):
+            with self.subTest(command=command):
+                self.assertIsNone(
+                    bounded.evaluate("check_env_command", command, project_root=ROOT))
+
+    def test_short_file_name_of_a_protected_file_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-short-name-") as temp:
+            root = os.path.realpath(temp)
+            os.makedirs(os.path.join(root, ".git"))
+            os.makedirs(os.path.join(root, "scripts"))
+            dummy = os.path.join(root, ".env.local")
+            with open(dummy, "w", encoding="ascii") as handle:
+                handle.write("DUMMY_FIXTURE=1\n")
+            alias = os.path.basename(short_path(dummy))
+            if alias == ".env.local":
+                self.skipTest("this volume does not generate 8.3 short names")
+            fwd = root.replace("\\", "/")
+            msys = "/" + fwd[0].lower() + fwd[2:]
+            for command in ("cat " + alias, "cat ./" + alias, "type " + alias.lower(),
+                            "cd scripts && cat ../" + alias,
+                            'cat "%s/%s"' % (fwd, alias), 'cat "%s/%s"' % (msys, alias),
+                            'cd "%s/scripts"; cat ../%s' % (msys, alias)):
+                with self.subTest(command=command):
+                    denied = bounded.evaluate("check_env_command", command, project_root=root)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+            for tool, tool_input in (("Read", {"file_path": root + "\\" + alias}),
+                                     ("Glob", {"pattern": alias, "path": root})):
+                with self.subTest(tool=tool):
+                    denied = bounded.evaluate("check_env_tool", tool, tool_input,
+                                              project_root=root, cwd=root)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+
+    def test_short_name_inside_a_shell_word_denies(self):
+        with tempfile.TemporaryDirectory(prefix="guard-short-word-") as temp:
+            root = os.path.realpath(temp)
+            os.makedirs(os.path.join(root, ".git"))
+            for name in (".env.local", "file~1.txt"):
+                with open(os.path.join(root, name), "w", encoding="ascii") as handle:
+                    handle.write("DUMMY_FIXTURE=1\n")
+            alias = os.path.basename(short_path(os.path.join(root, ".env.local")))
+            if alias == ".env.local":
+                self.skipTest("this volume does not generate 8.3 short names")
+            for command in ("cat <" + alias, "cat %s>out.txt" % alias,
+                            'echo "$(cat %s)"' % alias, "x=$(<%s); echo $x" % alias,
+                            "echo `cat %s`" % alias,
+                            "while read l; do echo $l; done<" + alias,
+                            'cmd //c "type %s"' % alias, "more<" + alias):
+                with self.subTest(command=command):
+                    denied = bounded.evaluate("check_env_command", command, project_root=root)
+                    self.assertTrue(denied)
+                    self.assertIsNone(denied.rule, denied.reason)
+            for command in ("cat file~1.txt", "cat <file~1.txt", "git log HEAD~1",
+                            'echo "$(git log -1 HEAD~1)"',
+                            "cat " + " ".join("N%d~1.TXT" % n for n in range(64))):
+                with self.subTest(command=command):
+                    self.assertIsNone(
+                        bounded.evaluate("check_env_command", command, project_root=root))
+            # Each short-looking name costs a lookup on disk, so past the cap the guard
+            # fails closed instead of running out its time budget.
+            over_cap = "cat " + " ".join("N%d~1.TXT" % n for n in range(65))
+            denied = bounded.evaluate("check_env_command", over_cap, project_root=root)
+            self.assertTrue(denied)
+            self.assertEqual("fail-closed", denied.rule)
+
+    def test_short_name_cap_counts_distinct_redirected_names(self):
+        self.addCleanup(env.bind_project_root, env.PROJECT_ROOT)
+        with tempfile.TemporaryDirectory(prefix="guard-redirections-") as root:
+            os.mkdir(os.path.join(root, ".git"))
+            names = ["NOTE%d~1.TXT" % i for i in range(65)]
+            for name in names:
+                with open(os.path.join(root, name), "w", encoding="ascii") as handle:
+                    handle.write("ordinary fixture\n")
+            for count in (33, 64, 65):
+                with self.subTest(count=count):
+                    command = "; ".join("wc -l <" + name for name in names[:count])
+                    denied = env.check_env_command(command, project_root=root)
+                    if count == 65:
+                        self.assertIsNotNone(denied)
+                        self.assertEqual("fail-closed", denied.rule)
+                        self.assertIn("too many short-looking names to resolve", denied.reason)
+                    else:
+                        self.assertIsNone(denied, getattr(denied, "reason", None))
+
+    def test_short_name_cap_keeps_quoted_paths_distinct(self):
+        self.addCleanup(env.bind_project_root, env.PROJECT_ROOT)
+        with tempfile.TemporaryDirectory(prefix="guard-quoted-paths-") as root:
+            os.mkdir(os.path.join(root, ".git"))
+            paths = []
+            for index in range(65):
+                folder = "batch %d shared" % index
+                os.mkdir(os.path.join(root, folder))
+                path = folder + "/NOTE~1.TXT"
+                with open(os.path.join(root, path), "w", encoding="ascii") as handle:
+                    handle.write("ordinary fixture\n")
+                paths.append('"' + path + '"')
+            for count in (64, 65):
+                with self.subTest(count=count):
+                    command = "wc -l " + " ".join(paths[:count])
+                    denied = env.check_env_command(command, project_root=root)
+                    if count == 65:
+                        self.assertIsNotNone(denied)
+                        self.assertIn("too many short-looking names to resolve", denied.reason)
+                    else:
+                        self.assertIsNone(denied, getattr(denied, "reason", None))
+
+    def test_names_that_only_look_short_are_judged_by_their_real_name(self):
+        with tempfile.TemporaryDirectory(prefix="guard-short-lookalike-") as temp:
+            root = os.path.realpath(temp)
+            os.makedirs(os.path.join(root, ".git"))
+            for name in ("ENV~1.LOC", "notes.long-name.txt"):
+                with open(os.path.join(root, name), "w", encoding="ascii") as handle:
+                    handle.write("plain\n")
+            commands = ["cat ENV~1.LOC", "cat ./ENV~1.LOC", "cat NOFILE~1.TXT"]
+            alias = os.path.basename(short_path(os.path.join(root, "notes.long-name.txt")))
+            if alias != "notes.long-name.txt":
+                commands.append("cat " + alias)
+            for command in commands:
+                with self.subTest(command=command):
+                    self.assertIsNone(
+                        bounded.evaluate("check_env_command", command, project_root=root))
+            self.assertIsNone(bounded.evaluate(
+                "check_env_tool", "Read", {"file_path": root + "\\ENV~1.LOC"},
+                project_root=root, cwd=root))
+
+
+if __name__ == "__main__":
+    unittest.main()

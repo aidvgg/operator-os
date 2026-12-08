@@ -9,4 +9,16 @@
 # file committed once with --no-verify is never looked at again unless something
 # re-stages it. The backstop is `.githooks/pre-push`, which scans EVERY commit in the
 # pushed range in full, not just the tip. Do both, or don't bypass.
-exec python3 "$(git rev-parse --show-toplevel)/scripts/repo-doctor" --staged
+# Python 3.9 or newer: `python3` where it exists, `python` otherwise (common on Windows).
+PYTHON=
+for candidate in python3 python; do
+    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+        PYTHON=$candidate
+        break
+    fi
+done
+if [ -z "$PYTHON" ]; then
+    echo "pre-commit: blocked, neither python3 nor python on PATH is 3.9 or newer, so repo-doctor cannot run" >&2
+    exit 1
+fi
+exec "$PYTHON" -X utf8 "$(git rev-parse --show-toplevel)/scripts/repo-doctor" --staged

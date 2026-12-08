@@ -23,8 +23,7 @@ import sys
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(_ROOT, "scripts", "lib"))
 
-from agent_guards.env import check_env_command, check_env_tool  # noqa: E402
-from agent_guards.git import check_git_command  # noqa: E402
+from agent_guards.bounded import evaluate  # noqa: E402
 
 
 def _deny_exit(deny):
@@ -40,11 +39,12 @@ def cmd_env(args):
         sys.stderr.write("agent-guard env: pass only one of --command or --path\n")
         return 2
     if args.command:
-        return _deny_exit(check_env_command(args.command, project_root=root))
+        return _deny_exit(evaluate("check_env_command", args.command, project_root=root))
     if args.path:
         # Same target-field scan the Read/Edit PreToolUse path uses.
         return _deny_exit(
-            check_env_tool(
+            evaluate(
+                "check_env_tool",
                 "Read",
                 {"file_path": args.path},
                 project_root=root,
@@ -59,7 +59,7 @@ def cmd_git(args):
     if not args.command:
         sys.stderr.write("agent-guard git: require --command\n")
         return 2
-    return _deny_exit(check_git_command(args.command))
+    return _deny_exit(evaluate("check_git_command", args.command))
 
 
 def main(argv=None):

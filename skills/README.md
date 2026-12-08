@@ -20,11 +20,13 @@ Written for this operation. These are the ones that carry write licences and ver
 - `onboard` - takes a fresh clone from the shipped demo to one person's business: first-run steps, a plain-language interview one question at a time, the rebrand, the demo wipe, verification with the repo's own scripts, and the first commit. `/onboard` in Claude Code, `$onboard` in Codex, or just say "Set up Operator OS for me". Never reads the payment or key files, never pushes. Its replacement files for the registers and the core live in `skills/onboard/templates/`.
 - `decision-gauntlet` - chat-only stress test of an idea, plan, price or build, one judgment question per turn. Writes nothing; ends with a non-authorizing `CHAT-ONLY` recommendation.
 - `call-debrief` - a call, transcript or recollection into eight evidence-bounded sections, with durable facts and real commitments routed into existing owners. No transcript vault or call registry.
-- `run-coding-session` - coding work in another repository or a greenfield build: baseline, frozen task contract, executable gates, fresh-context evaluation. Its net line budget is opt-in and installed by the operator only.
+- `run-coding-session` - plans and builds substantial coding work here, in another repository or greenfield: baseline, `grill-me` interview, spec and tickets, frozen task contract, one fresh builder per ticket, executable gates, one fresh-context evaluation of the finished build. Not for a one- or two-file fix. Its net line budget is installed only on the operator's recorded approval, asked at first setup and wired at session start.
 
-## Vendored reference library (17)
+## Vendored reference library (24)
 
-Third-party craft skills for copy, page types, CRO and SEO, design and build. Provenance and licence, one row per vendored item, plus the deliberately-skipped list: `VENDORED.md`. Licence and attribution files in tree: `LICENSE-mengto-skills` and `NOTICE-mengto.md` (the four MengTo-origin skills). Ten of the seventeen carry no licence text in tree; `VENDORED.md` records their licence as evidenced rather than asserting one.
+Third-party craft skills cover copy, page types, CRO and SEO, design and build. The seven for planning and building code are `grill-me`, `grilling`, `to-spec`, `to-tickets`, `implement`, `tdd` and `setup-matt-pocock-skills`. All but `grilling` and `tdd` are marked user-invoked. See `VENDORED.md` for each skill's provenance, the local corrections and the deliberately skipped skills.
+
+Four skills share `LICENSE-mengto-skills` and `NOTICE-mengto.md`. The seven plan-and-build skills share `grilling/LICENSE`. The other thirteen of the twenty-four have no licence text in the tree. The evidence for each is in `VENDORED.md`.
 
 They are reference-tier. First-party doctrine wins every conflict (precedence, voice, pricing policy, send authority), none of them carries a `knowledge/` write licence, and none of them can authorize a send.
 
