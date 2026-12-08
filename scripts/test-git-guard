@@ -28,11 +28,14 @@ fire). Asserts:
      plants it).
 
 An allow expectation that the old checks deny becomes a deny expectation only in
-union_expectation; a deny expectation never becomes an allow.
+union_expectation, only for a row outside the release lists and only where that
+conversion is pinned; a deny expectation never becomes an allow. A skip fails on a
+system that has everything the skipped families need.
 
 Run: scripts/test-git-guard [--quick]. The full suite is the default and takes
-minutes; --quick runs every surface and every family on a spread of its rows in
-about a minute on Linux. The suite counts the assertions it runs and prints that number.
+minutes; --quick runs the rows the suite held at release 2.4.0 whole, and every
+surface and every family on a spread of the rows added since, in a few minutes on
+Linux. The suite counts the assertions it runs and prints that number.
 Honest limit: this proves script behavior and file-level wiring, not that a host
 has trusted and armed its hooks for the current session.
 Exit 0 all green, 1 on any failure (each failure printed), 2 on wrong usage.
@@ -110,6 +113,26 @@ SKIPS = {}
 def skip(what, reason):
     """Record a family or case this system cannot run; main() prints the count and reasons."""
     SKIPS.setdefault(reason, []).append(what)
+
+
+# Set where links must be made (the hosted Windows jobs of guard-suite.yml): there a family
+# skipped for want of the link privilege fails, so a runner that loses it turns the job red.
+REQUIRE_LINKS = os.environ.get("GUARD_SUITE_REQUIRE_LINKS") == "1"
+
+
+def skip_failures():
+    """A skip is a failure where nothing should be skipped: on a system with the alarm signal,
+    named pipes and links every family runs, and with REQUIRE_LINKS no link family may skip.
+    One assertion."""
+    tick()
+    skipped = sorted(item for items in SKIPS.values() for item in items)
+    if CAN_ALARM and CAN_FIFO and CAN_SYMLINK and skipped:
+        return ["skips: this system has the alarm signal, named pipes and links, yet skipped: %s"
+                % "; ".join(skipped)]
+    if REQUIRE_LINKS and SKIPS.get(NO_SYMLINK):
+        return ["skips: GUARD_SUITE_REQUIRE_LINKS is set, yet link families skipped: %s"
+                % "; ".join(SKIPS[NO_SYMLINK])]
+    return []
 
 
 def pick(items, keep):
@@ -521,6 +544,21 @@ REASON_CHECKS = [
      "git commit -F - <<'EOF'\nfix the row's status\nEOF", False, None),
 ]
 
+# The rows the suite held at release 2.4.0: each list as written above, before the corpus
+# below extends it. Both tiers run them whole, they pin the old checks' own verdicts, and an
+# allow row among them is never converted to a deny expectation.
+RELEASE = dict((name, tuple(globals()[name])) for name in (
+    "GIT_DENY", "GIT_ALLOW", "GIT_DENY_CALLS", "GIT_ALLOW_CALLS", "ENV_DENY", "ENV_ALLOW",
+    "ENV_DENY_CALLS", "ENV_ALLOW_CALLS", "MALFORMED_ENV_DENY", "MALFORMED_GIT_DENY",
+    "REASON_CHECKS"))
+
+
+def release_then_spread(name, rows, keep):
+    """The release rows of list `name` whole, then `keep` of the rows added since (all of
+    them in the full suite)."""
+    rows, release = list(rows), RELEASE[name]
+    return list(release) + pick(rows[len(release):], keep)
+
 
 # The union keeps every denial of the old checks (legacy_git, legacy_env), false
 # ones included. All expectation conversions go through union_expectation; a deny
@@ -529,6 +567,7 @@ UNION_CONVERSIONS = {}
 UNION_CONVERSION_CHECKS = 0
 UNION_INPUTS = {}
 UNION_COMPARED = set()
+UNION_UNCOMPARED = set()
 UNION_PROPERTY_FAILURES = {}
 
 
@@ -547,14 +586,206 @@ def legacy_deny(hook, payload):
     return legacy_env.evaluate_env_envelope(payload, project_root=root)
 
 
+def release_allows():
+    """(hook, input) of every allow row of the release lists, the cross-guard runs included."""
+    rows = set()
+    for hook, commands, calls, other in ((GIT_HOOK, "GIT_ALLOW", "GIT_ALLOW_CALLS", ENV_HOOK),
+                                         (ENV_HOOK, "ENV_ALLOW", "ENV_ALLOW_CALLS", GIT_HOOK)):
+        for command in RELEASE[commands]:
+            rows.add((os.path.basename(hook), json.dumps({"tool_input": {"command": command}},
+                                                         sort_keys=True)))
+        for _label, payload in RELEASE[calls]:
+            for judge in (hook, other):
+                rows.add((os.path.basename(judge), json.dumps(payload, sort_keys=True)))
+    for _label, command, denied, _kind in RELEASE["REASON_CHECKS"]:
+        if not denied:
+            rows.add((os.path.basename(ENV_HOOK), json.dumps({"tool_input": {"command": command}},
+                                                             sort_keys=True)))
+    return rows
+
+
+RELEASE_ALLOWS = release_allows()
+
+# Where this checkout, the fixture home and the fixtures' temporary folders sit differs by
+# machine and system, so a converted input is pinned by its form with those places named,
+# and Bash, Monitor and an absent tool name read alike.
+PIN_PLACES = [(spelling, name) for place, name in ((ROOT, "<root>"), (USER_HOME, "<home>"))
+              for spelling in (shlex.quote(place), place)]
+PIN_FIXTURES = re.compile("'?(?:%s)[\\\\/]+(?:git-)?guard-[\\w.-]+'?" % "|".join(
+    re.escape(place) for place in sorted({tempfile.gettempdir(),
+                                          os.path.realpath(tempfile.gettempdir())}, key=len,
+                                         reverse=True)))
+
+
+def pinned_form(value):
+    if isinstance(value, str):
+        for spelling, name in PIN_PLACES:
+            value = value.replace(spelling, name)
+        return PIN_FIXTURES.sub("<fixture>", value).replace("\\", "/")
+    if isinstance(value, list):
+        return [pinned_form(item) for item in value]
+    if isinstance(value, dict):
+        return dict((pinned_form(key), pinned_form(item)) for key, item in value.items())
+    return value
+
+
+def conversion_pin(hook, payload):
+    """(digest, form) of a converted input: the hook's name and the input in pinned form."""
+    import hashlib
+    form = dict(payload)
+    tool = form.pop("tool_name", None)
+    form["tool_name"] = "" if tool in (None, "Bash", "Monitor") else tool
+    text = os.path.basename(hook) + " " + json.dumps(pinned_form(form), sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16], text
+
+
+# Every allow expectation the old checks deny, by its conversion_pin digest: these rows are
+# known false refusals of the old checks, and only these may become deny expectations. A new
+# conversion fails until its digest, printed with the input, is added here on purpose.
+PINNED_CONVERSIONS = frozenset("""
+    0000e202a8620cf4 003cdf818d65b029 00c4ec036e531139 00d0dddd1552c094 01cafbf52d271a85 0224bf5abf59e510
+    0374c4a407852bda 03bb00426ed6c932 03eb2898332b1de9 03eccbf301b5c572 047d440dd8a160b1 04ae51b930248b49
+    04c8294e0f284774 065e757f348d30ce 06b9960daa265e0f 06da7c4691fae851 06f674679ef18dda 0723c2bf2a2cb4b7
+    072ccbc591b225f3 0752e28969bcf5ef 075e0dac6bd4f1d7 076fd2226daa12c8 07738307a488f5a8 07e86a837b405e99
+    07f1abbc22306755 0885c03eaca6b9e5 08d205ef875c2dc9 0984b67ff9dc5e19 09b63ce5a98ecd6b 09cc27f607c16343
+    09e53a1030e21b87 0a6543c7a7771133 0a76552b75f62dd2 0ad3d0dc1744f1be 0cb19fe50cb41394 0cdaa6bce1c7e984
+    0dc30cc98a1ce652 0defc0220c514683 0e7e8c66288c9726 0ea89c0fa733e5db 0faedf66710e9067 101bf6dda5a43f81
+    11124ebea99a2fa3 111d5fb997dfae67 115131ba27368959 115dadb426b1ff62 11a6dd8055bb80db 129abc95f5f9e2ef
+    12bfcb25616c1f83 12c795d496d242ba 12d5c8b61a83f228 12f85d37fc1630c8 131b2d5445eecf43 13b33957733e2373
+    13e30b38e815bdff 13fe175e417c9438 141a0f985f6bfea2 14d2e5fee11f2a7d 15a546ef2f95f310 1664d39716973740
+    17166242b213c080 1731d2dc14cc4228 189e4d7cea3996af 195e8ad47dc7dde2 1a00cf30954d9101 1a747e290654da38
+    1a862cfbc2756593 1a95576bc60f04b7 1aa73613acc892ff 1ad76c5a2c08468f 1b07836c5a2c7bab 1bf1cf44fb99b55c
+    1bf4cdfc072fac57 1c067c8db77765f0 1c4be339b98ef769 1c95a1ad4e8be82f 1ca8a8651f360399 1d024a8db99a085a
+    1d2c08a05c35bc7f 1e7a473ac85868a1 1eca203680f78d01 1fafa7e7c437b804 1fdb8ca7ceb6c535 206bd5e6ff5e1836
+    20becc51c2950ee0 20ef8b70d35d294f 2125085b1a1b189d 2131362ea631a6f6 217e8c076e30a19a 21a8dbd345ab95ef
+    2264e0f9aab7379f 2276882bcd9e4711 229d351872ab88ed 22d382e50b69fac2 22d81e85b7376366 2340e2393d9d788f
+    235c00fb79632e8f 2391f9fdc9a00bcf 23ed6ca59450be46 240334ac8e5052f6 24b5f8a15b182f52 24cee85d0ba633ae
+    2502a097fa7a6be0 2571826890f96145 25809a56bae5d6ed 25ca53f107065292 264b4fdeaf6fb5e8 264c7a5ef43a3738
+    26594f068032242f 271cea529eff1313 279dc59134dbb2f0 2857f745c07fa3f3 285b0ac20271d915 287cc6cdde44bfdf
+    28928d8c40ea0e48 29b89ed99beba691 2a645bd9159a7495 2ab9b47cdeb0dbba 2af3e80a1ce7200e 2b0bcd57d9826a3a
+    2b36f34ee4188424 2b6033b4848c5d84 2b930601b5d7ae4a 2c79186a12e0e4d0 2cf10849df2a1ca4 2cfe2b2913b381e1
+    2d06121c85c80f5f 2d6b4bdd032b78e3 2db65c38b87f7464 2e3d8ac9c4cd0df3 2e46d194dd44bc30 2e4ec83c8af2de1f
+    2e50d3c94d821578 2e779f338551ee03 2f135c83bf65680c 2f781c49b2ef68ac 2fb9da5defbc2a49 2fbecb16938b6676
+    30afe9fee2bc0732 30b726fb52c24b51 3247749d01c1c6b0 32b826290892afb7 340ed8fbecbd9cdc 34613d6b8fd19fda
+    3678cca690ac4bd3 367c8c16fe2c3bb8 36c68d26ff16b66c 36e8dad758e4e20e 37c9f68cd6d5813f 384f1984a6158ca2
+    387275d258b0db07 388ef4b597283da9 3a1750d567dc61e4 3a6588a3eab523ab 3b7ca780633b9671 3b8535cac6d45fdb
+    3bdcc08818703fd0 3d09a20d102b4a0a 3d555e71b82a3063 3d6124f6ded73cfb 3ddfbc8ccb56014c 3e0cc71f67616ee4
+    3e24a1d60d786438 3e86c043cfb6daed 3ecdc0999bca5b19 3eddcabf42b9a43c 3f6d68fcfdad4448 3faa319a64b89b80
+    40159ea9593c9f24 403e71a755c070ce 40615854af5f0a1d 4186edbcfa79f836 41aeb1b3718a3169 4274c476717abd0e
+    429013c314d09bcc 429c6dd8e18dc6b7 42abd8fdbd3af149 4325afffd63a9a5a 4326f28b7d512c07 434201feee80a5b5
+    44f38d177e1d1d66 4508b63986b56ca2 4582839ce3833857 4589b2641886927d 46393b0fc9f0eb89 465daf1d0e624162
+    46af1c3e1b29b2bb 46e6921341425719 4737598999e49ab7 47632d5da721852a 47778fdd8fc7864a 481f781769076f14
+    4897666b82876bb5 48e025b34b6688b6 48f1f6348f6b6a62 49507517e2e2b19c 4955a9faa803e0f0 49ee18c9596a0a2f
+    4a26c878e35c1182 4a47d59a2bc2a87b 4a8ab6b3e056e49b 4a8db8fbd8e444f9 4b51f63ffdf19c18 4b6661e6cc3007af
+    4bbe401ab12da674 4c3b7f14ae5b78b1 4cc795e9c27d3375 4ccc2ab0a5ea2474 4d3bcc9f0481963f 4d8c2a9e273845ec
+    4dcbed434c7c5dec 4e052134fbe4c300 4e25aa32b5529113 4f0b4da63b042219 4f2cb6f7924cd0f0 4f4fcb710dfdf8e1
+    4fb599726497a7bc 508a2c482ade5c63 50c66ebb22e456de 50cc0b4ee32459c5 50f1f0da1a1abc8f 517fa30900450426
+    529e06e26b6adbc8 52ca98e9ac954ac8 533e29bb30def438 5340d29d576464cc 541f2c623ad04188 5453e593e04ceca0
+    5470ead429aee27d 55171c1ef9665081 555157942b716b02 5556b8cb34960834 563c863acc76ae3b 565d9befef0ac973
+    569a68eafbbf1338 56d4f0c5cf21a782 574d1d8917559c01 579de1ebdf74767c 57a8c7a8cb81a772 5864da25e473dab8
+    58f26954eeb4cfbe 58f32a6f3ed041f6 59a64b909d0bd52c 59de671468982dd5 5a479b101b8d1174 5a5912d669809552
+    5a5b6baa1e2d3b29 5a816cff1bb79496 5ade5f48d1e246ca 5bf636effd0023f2 5c5798d93437249c 5cec6a3e281c4600
+    5e22426ed8225ff9 5e56839ded75118b 5f130d9ee1085f0d 5f50665369393ce3 604fc9bf644b696d 610138ca5ae5a277
+    610aa866ea499b88 61243464774e56fa 61878e7705e1feda 6189dca179ffba83 61af733b57f2b63c 61cb40cd39893697
+    6216603ab22a99d5 62260eeb85ecb680 6343e5277cb82b92 63d7f74cb7e623c0 63db22aa77fbf1d1 64cf9a4009220a48
+    65172aa763334dd2 659a328f3e30d31a 65c0768cf4fd23e2 65cd470d1bd120f7 65ffea9a6f9df7a4 665582f824015a61
+    6685dd2e09db1854 66c418dc408e4551 66fff92fcc73c80f 676a169a427172b4 6788a28c706318c9 67bb8dcebbc05815
+    680937f4108e4feb 680ac4ac950ad815 681671dd193839fc 681ff8a3f0f0a84d 6848f8df081bc402 685c81bffe7b2049
+    6893b805e3449050 68ec6c1c9fdb8ab0 69f124ca952b0093 6a82b3ccdd5cab16 6aecbb72d4cc47ac 6b39f799bdf52cac
+    6bbfc6d6a6008148 6bc801fd1d15c8f8 6c2c7e631cf811a4 6c77c96c1a7e3d1a 6ce24eb497835e54 6cffc2f31c000e86
+    6d3a53b1700dfd15 6d67221d70182ce3 6dbbf9639fc86560 6e32658330fdd8c2 6e6f7564df025232 6e7dc06c6d651cef
+    6ecd4e031110e20e 6f5b41a3ea4aa751 6fb136739d1d4451 6fcbf2bddfbe435f 704bf7f2334cdf04 708606ac0cbcf560
+    70cecaf86436b763 715e43f8d686bad6 723ea31618d3446b 72ea48226da20588 730540a6f64ac1cd 73a220aaf8f6ede0
+    740e3b2a38585b60 74945d1acadb051c 749671c0baf8e4f0 74c9a0f171c72793 7515fd796fe4e859 7525bc8968e57538
+    75e148fd2513b3ed 7627064a6ee66f98 7657d8be02849f22 76665285c8515ec6 7b300f992b565691 7b74cfd23c770522
+    7b9cdc77f3f9c8d7 7ba75074fd42fb5d 7bd26d804220f895 7bd946a879186e38 7c5493e1708d4d3d 7c87150fdbbfe271
+    7d0a79c4c0c03205 7de43e2c7b83c501 7e140a4983dcdf5a 7e199d4fcf9e7d20 7e22243d815ed583 7f279c63ea1f1bd6
+    7f62f4441f0399c8 7f796cafa31e33b6 7fa04f225f64bed5 7fcd7b3f1a7dc9a9 8024ab6b225dae43 80304ff7a2c5e5c5
+    80515de0fdb68d27 807011a089a7b82a 8111f309228fdfb8 8116dd3cfb032e74 81aa0459364feebd 82301252f11a8e6e
+    82975cbc8fbaa816 82a49bcc01ba02a4 830ec0baa6cf444e 8342c5f88ea5ef2a 843fbd4bb9c59681 8452668d0ec3f1ac
+    8612d2b4bbaf665c 86419561926ef97a 86b07b01036a1624 88088edbd8850ee1 88279e4f88cc4c34 886c8f506b899e24
+    891140777afd6c94 89aca7a2a48a5fac 89bb0aaefe9ccb70 89e4ffca91b60be7 8a15672fc8dd8236 8aa39a8a3de2a798
+    8ae35e1e6e979af6 8af2e2ee61056080 8af813c5bb396625 8b6624b5e2af78c3 8bbd016234a65070 8c305b61d42f71e2
+    8c6947436172b7ea 8c9b520b8bbc166f 8d1f9f01d424a55b 8d71efb9bd8444aa 8d88f1d413e065f7 8da8a6b232275e00
+    8dc019e13ae5ee72 8e917be9cfb8ce7b 8fc692bbe80833d6 8fc91ab3eb40330d 906aac0e27c00ede 90734b035db63770
+    90dc98c6857db53c 90f9e2b47ad4ce6f 911861dc54335014 918d149694982417 92f4101365646310 9317465fc3f8a3ea
+    933b39b4fcff2659 9364078f7c3f1461 9467320c04bf10ed 94746fb4a1fadf7a 95fee6d08b40246f 961d75750da6941e
+    9661f3cb240330da 96a52718c0454855 96c4e11820afa47d 9712b39d77ccaf9d 97767e625262bc94 97a29dfc111bc6bf
+    97d3157462718ba4 9916baacd10b0b86 99d73a2f092ab786 99e248bcbbef19fc 9a05297dca4e5b9a 9a277dbda0035bfd
+    9a33e3e102f39192 9ae132b5b8774ba6 9b641aef4fefba93 9b7b98e0dd4cfa7a 9bb6754e2e6facfb 9bdc11b7cfaaccfb
+    9c5884d8a273df5c 9c715f823c2600d9 9c9d07c27d8e0a23 9d34c332cb167958 9d99c86d543a48f5 9dfda0e0e8164ded
+    9e00b6f9ad960d23 9e1f33af00d7a86c 9e89804861f9ecd1 9e934f6d89a9c6c2 9e9f050532a740cb 9efae94ffc1ed029
+    9fc2b57b795bd94c 9ff823c992d687d9 9ffd7cc2d301df24 a046e45b41df0a0d a04982ba6cefc2eb a0852479f77b44f9
+    a1793bf4ab921033 a1ae25f7fcd5ee82 a1cdbc75a25fe540 a25254e8418cf7ff a2dc9e825b5774a6 a3d228ce5ac3f11e
+    a3f817eab3746cb4 a42e92e723979b47 a4653ec6577ad324 a475b62648e8e879 a531f39659676bb6 a53c4a181c300a36
+    a5f49b1427336f80 a5facbdfc5193e36 a640d7f4ac354c14 a687c4dc815bbd76 a775535a6ca784a5 a79ab68453f25cae
+    a7d919c03a1177b9 a7dc6797b11e3f9e a8248592ce818817 a8c0c0eab7480dba a90efd2e7cdab0d1 a98379787e45f5d0
+    a9d08bf576f97cfa a9d193ee221ccb8d a9f183e0b99bae41 a9f9918f9dc6e370 aa1cc6143e5ba36f aa28b15392ca2bad
+    aa6eccc93f943c50 ab6586b44f38ae2d ac07d28bec33ac8e ac2237a7892fddf9 acbb68ef3f1772c8 ad1ff49db5a0bcb8
+    ad2022ac434adea0 ad337da5fa55e863 ad78fac5500a2a06 ad8a8f91abaa9a4c adb7968d784c16e3 ae5a9fc4fbf8b2a0
+    ae72735658dd9ef8 af1c9d1b894cd773 af47cde6d0b72047 afacefbe2656b05e afb1f5be08924243 afb3fe8d623c6676
+    b03589f671c609a1 b071c8a33cf6dd1c b08353e52bfee938 b0ebde69c74b1bcf b1156720d3e0f998 b18bc6baf6133eb0
+    b1b2d025a8868c5d b1e8a1df3cbb6d95 b225a534a985631a b2293cb3d352c0dc b22c029ca7f5c0af b24285caa447df51
+    b2a2cbce5c12d051 b36ef01169975aa4 b421891503c43efa b430c5cd0ef85184 b50daa60cc465c58 b525a57fd28e417f
+    b61b764ac9adca09 b620c242cf35c538 b666daa648b07f33 b68006b634c2c30e b6e5f250f77876c2 b778ff7bd1b1bf63
+    b85bd0661936cfc3 b8aabe5db5cbd833 b9a6c9b506c96b13 b9d0c75d4559fd80 b9d2353175243e1b b9d8ddc37b6cd6e2
+    ba12fd371980109e baa9b9b9d5c531db bb24617cdd01b0b7 bb4c393642124465 bb7a0e08f2ff6152 bb94e4b1189bdcc8
+    bc1468daf68a7060 bc1b46fe7225e2ea bc977a263dba9d56 bcb75a161adf3d5f bd6464a7b7a4612c be07975b526f7683
+    be223828693e99ad be2391f27fdebd60 beda9a69fd44b850 bee0962ad633cafc bf1d17533081c1fc bfb2fdcaf26f3687
+    c007bbf87a11cd61 c094c21af4efb5c4 c0b34fd72ae516fc c0ba3ac054bbaac3 c2375cd4d83f7978 c247a6d33c548397
+    c3884c7f8d6ce956 c54e03773c4239cf c5b63c9c852fce1e c5df4880cf77ad71 c5ea4a9108e81958 c6acc4cc2dc191f9
+    c7c8aa783562794d c88694c26ba1a3a3 c8b7821a695405d7 c9ae78681588a3e0 c9e113099ce58a9d ca6afebcebc8b579
+    ca8c13ba3585d346 caf3148ac131cb41 cafcde0c618ea9e7 cbf2cbb0c3f90e2a cc2180959b0cfaba cc2ca9be7c970442
+    cc4068d9d637dbf6 cc98d915f285aa17 cd83162b6d012e2f cddf218d7b5eaff1 ce7f2e8429966a28 cefd3497c017e922
+    cf67c240d53c6f90 d0066db95902c69e d05b936e43befcd9 d0a7bbd3b3d60181 d0fec0d1726eec70 d16bb02f7d2bd8dd
+    d23791739d6d0e3d d2792527b2074886 d28582773a719915 d2b7a5b6344a8095 d2c1844e92b6eff2 d2d5ed3fa56b5b81
+    d3230cbe2013629c d3c262c573ce9dff d3f89cd1b5db8646 d4180f3ec1a69138 d4f1f41a5a2d7ad1 d512e0d9fbc38775
+    d54030180a27ad08 d569df9c2053378b d572e4fbd5eb696f d5ba2b4c14f0be07 d5c5266529315977 d7402acff6da6911
+    d7404a0aa200b10d d76883f22eeea830 d8243871d5ec3df6 d837e525b6a00303 d843361d6ec43e08 d8948a6a2eef59d9
+    d8ba6a300ea31d55 d92f3107b3e12b28 d94276e56cc2cdc8 d950d13cfc1672a9 da126746f87dbf47 da77aa8048a8859f
+    da7c3efd5163f79a db2e378b692a825b db460b13384577c7 db9925204859cca6 dc0ec8d6f60b965c dcc74fcb97677d85
+    dcce2628d58d5aba deb28658e44bc643 df8987647a2b6e40 e07bd3739589a3b4 e0cbac06fe08fb35 e27880b08e06dd78
+    e2ea635969048fdb e300c620a27f50e2 e3995f44cf8573d8 e56969f348c18738 e57c519cb98694f7 e59d0e752e962589
+    e5e0fb43926a5cc2 e64ebefde7a1aa83 e6658d941e7d381d e66a3cbf47b84bfe e6a8d2339da4004f e6de5c901475176e
+    e745c535291559f6 e7676c680468bd2a e789ec72f2eaee2c e7ae7fb0a448364e e7f82282f374ca11 e8fbb805e03f925c
+    e968e829e3db198a ea1dea687554ad13 ea37e67864c9f82a ea53da2ead1338a6 ea82769487eafc82 eb78e36f358f729a
+    ec5676f5ba949158 ecb189d5476bd898 ed17b841aa12b87a ed3c6098ac1bec3f ed8a06b418d77cbd ede3ea7149c5a15f
+    ee3c577d5cfff59c ee3ffdeee10ba128 ee45eceb19b23949 ee51c68fcf3dda85 ee70394a645f5701 eea3158e5906b8d8
+    ef75cd6c1b59dc8d efc98748bd189e1f f0097c3085b9a9f2 f053cbf5583aabaa f0832dc55db8d157 f0a215d71bd17cc6
+    f0c0ba2606aabeb9 f0f1b33697e3d906 f0f410a3b2deb7b1 f116bec54825b9df f12fca2dca8b7359 f1862f84130596a9
+    f18a9b0223041d13 f1c0427eff08006d f1d3b5764722de22 f2244845ae36b2b5 f243d7a86f739efa f25a298fd8681706
+    f2cd21bf080064ba f2da61ce7cb21201 f3b02d214d35872c f3da85029e553bdd f45522e8e4acbc9d f4bca396f5542fe3
+    f531c1fcb390adf3 f54248d041084053 f55dd1b640f8a48d f667fce2140dfe6c f75e9891f93abf57 f7b13db7e6c3b77b
+    f80234db7a81b8ea f84eb4d034d05cf8 f851e09a1f2b75f7 f89ab1e1f017b77b f94dd14d9d23b490 f9b6f52f88894cc3
+    f9db738a064457c5 fa0e107d7c187fcc fa46904dbf599561 faad04a71901f158 fb9e49ec55a9362a fccf72c5c6a4f74b
+    fcd28157af80cc0c fd3b8d67c6af5fd9 fdd023470762d42c fdfa3491abeb11ef fe7524d3dcdbc212 fe91b087b8d774b5
+    fef0bcc928c44330 fef3f1649a07b098 ff6aae492b3ef954
+""".split())
+
+
 def union_expectation(hook, payload, denied=False):
+    """The verdict a hook owes `payload`: deny where the row expects it or the old checks deny.
+    An allow row of the release lists is never converted, and any other conversion must be
+    pinned; each conversion counts as one assertion."""
     global UNION_CONVERSION_CHECKS
     legacy = legacy_deny(hook, payload)
-    if legacy and not denied:
-        UNION_CONVERSION_CHECKS += 1
-        key = (os.path.basename(hook), json.dumps(payload, sort_keys=True))
-        UNION_CONVERSIONS[key] = (os.path.basename(hook), payload)
-    return "deny" if denied or legacy else "allow"
+    if not legacy or denied:
+        return "deny" if denied else "allow"
+    UNION_CONVERSION_CHECKS += 1
+    tick()
+    row = (os.path.basename(hook), json.dumps(payload, sort_keys=True))
+    if row in RELEASE_ALLOWS:
+        UNION_PROPERTY_FAILURES[("release",) + row] = (
+            "an allow row of the release lists cannot become a deny expectation, yet the old "
+            "checks deny it: %s %s: %s" % (row[0], row[1][:160], legacy.reason[:120]))
+        return "allow"
+    digest, form = conversion_pin(hook, payload)
+    UNION_CONVERSIONS[digest] = form
+    if digest not in PINNED_CONVERSIONS:
+        UNION_PROPERTY_FAILURES[("unpinned", digest)] = (
+            "the old checks deny an allow row whose conversion is not pinned (%s): %s: %s"
+            % (digest, form[:200], legacy.reason[:120]))
+    return "deny"
 
 
 def union_compared(key, legacy, actual, why):
@@ -571,6 +802,13 @@ def union_property(hook, payload, verdict, reason=None):
     """Each input a hook judges, judged by both old checks: where one denies, its hook must too."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(hook)))
     if not os.path.exists(os.path.join(root, ".git")):
+        # Outside a repository the old env check denies everything, so nothing is compared.
+        # A fixture tree is meant to be one; this checkout never is.
+        UNION_UNCOMPARED.add((root, json.dumps(payload, sort_keys=True)))
+        if root == ROOT:
+            UNION_PROPERTY_FAILURES["no .git"] = (
+                "union property: this checkout has no .git folder, so the old env check "
+                "denies every input and the union cannot be compared with it")
         return
     for name in (os.path.basename(GIT_HOOK), os.path.basename(ENV_HOOK)):
         entry = os.path.join(os.path.dirname(hook), name)
@@ -791,25 +1029,29 @@ def check_library_hook_parity(failures):
         if lib_deny is None or lib_deny.reason != hook_why:
             failures.append("parity %s reason drift: %s" % (kind, label))
 
-    for command in pick(GIT_DENY, 40) + pick(GIT_ALLOW, 6):
+    for command in (release_then_spread("GIT_DENY", GIT_DENY, 40)
+                    + release_then_spread("GIT_ALLOW", GIT_ALLOW, 6)):
         payload = {"tool_input": {"command": command}}
         verdict, why = hook_reason(GIT_HOOK, payload)
         compare("git", repr(command), verdict, evaluate_git_envelope(payload))
         if verdict == "deny":
             reasons("git", repr(command), why, check_git_command(command))
 
-    for command in pick(ENV_DENY, 15) + pick(ENV_ALLOW, 8):
+    for command in (release_then_spread("ENV_DENY", ENV_DENY, 15)
+                    + release_then_spread("ENV_ALLOW", ENV_ALLOW, 8)):
         payload = {"tool_input": {"command": command}}
         verdict, why = hook_reason(ENV_HOOK, payload)
         compare("env", repr(command), verdict, evaluate_env_envelope(payload, project_root=ROOT))
         if verdict == "deny":
             reasons("env", repr(command), why, check_env_command(command, project_root=ROOT))
 
-    for label, payload in pick(GIT_DENY_CALLS + GIT_ALLOW_CALLS, 4):
+    for label, payload in (release_then_spread("GIT_DENY_CALLS", GIT_DENY_CALLS, 2)
+                           + release_then_spread("GIT_ALLOW_CALLS", GIT_ALLOW_CALLS, 2)):
         verdict, _why = hook_reason(GIT_HOOK, payload)
         compare("git call", label, verdict, evaluate_git_envelope(payload))
 
-    for label, payload in pick(ENV_DENY_CALLS + ENV_ALLOW_CALLS, 6):
+    for label, payload in (release_then_spread("ENV_DENY_CALLS", ENV_DENY_CALLS, 3)
+                           + release_then_spread("ENV_ALLOW_CALLS", ENV_ALLOW_CALLS, 3)):
         verdict, why = hook_reason(ENV_HOOK, payload)
         compare("env call", label, verdict, evaluate_env_envelope(payload, project_root=ROOT))
         tool_name = payload.get("tool_name") or payload.get("toolName")
@@ -1622,7 +1864,8 @@ def guard_hook_timeouts():
 
 def check_budget_under_timeout(failures):
     """Each parser's TIME_BUDGET_SECONDS exists and stays strictly under the smallest
-    timeout any host file gives a guard hook, and so does the union's deadline, because a
+    timeout any host file gives a guard hook, and so do the union's deadline and the time
+    the worker is given where there is no alarm signal, because a
     hook the host stops has denied nothing. Every host file must wire both guards. The
     budgets are read in a fresh process, as a hook imports them."""
     try:
@@ -1650,9 +1893,10 @@ def check_budget_under_timeout(failures):
         failures.append("budget: no guard hook timeout found in the host wiring")
         return
     probe = ("import json, sys; sys.path.insert(0, sys.argv[1]); "
-             "from agent_guards import env, git, union; "
+             "from agent_guards import bounded, env, git, union; "
              "print(json.dumps([getattr(m, name, None) for m, name in ((git, 'TIME_BUDGET_SECONDS'), "
-             "(env, 'TIME_BUDGET_SECONDS'), (union, 'DEADLINE_SECONDS'))]))")
+             "(env, 'TIME_BUDGET_SECONDS'), (union, 'DEADLINE_SECONDS'), "
+             "(bounded, 'WORKER_TIMEOUT_SECONDS'))]))")
     proc = subprocess.run([sys.executable, "-c", probe, os.path.join(ROOT, "scripts", "lib")],
                           capture_output=True, text=True)
     try:
@@ -1661,7 +1905,8 @@ def check_budget_under_timeout(failures):
         tick()
         failures.append("budget: could not read the guards' budgets: %r" % proc.stderr[-200:])
         return
-    for name, budget in zip(("git parser", "env parser", "union deadline"), budgets):
+    for name, budget in zip(("git parser", "env parser", "union deadline", "worker timeout"),
+                            budgets):
         tick()
         if isinstance(budget, bool) or not isinstance(budget, (int, float)):
             failures.append("budget: the %s has no numeric budget (%r)" % (name, budget))
@@ -2690,9 +2935,10 @@ def check_symlink_targets(failures):
                     failures.append("active symlink library: %r should %s" % (payload, want))
             tick(2)
             chained = guard.real_path(os.path.join(work, "leak-again"))
-            # Windows may spell the target with 8.3 names: then the same file, not a link, counts.
+            # Windows may spell the target with 8.3 names: there the same file, not a link, counts.
             if chained != os.path.realpath(secret) and not (
-                    chained and not os.path.islink(chained) and os.path.samefile(chained, secret)):
+                    os.name == "nt" and chained and not os.path.islink(chained)
+                    and os.path.samefile(chained, secret)):
                 failures.append("active symlink: resolver must follow a link chain")
             if guard.real_path("/proc/self/root" + secret) is not None:
                 failures.append("active symlink: resolver must not enter /proc")
@@ -3329,6 +3575,16 @@ def check_literal_values(failures):
         expect(command)
 
 
+# Wall clock of one hook call refusing 100,000 nested groups. Hosted runners timed only the sum
+# of four calls together with the suite's own checks of them: 4.7s and 4.8s on ubuntu-latest,
+# 5.2s and 6.3s on windows-latest, so no call there took more than that sum. Measured per call:
+# at most 0.39s on a Linux laptop and 0.51s on a loaded Windows PC. The limits leave 2.5 and 3.4
+# times the larger hosted average per call (1.2s, 1.6s), stay under the union's 7 second deadline,
+# and guard-suite.yml prints each call's time to set them again from hosted values.
+DOLLAR_GROUPS_CALL_LIMIT_SECONDS = 3.0
+DOLLAR_GROUPS_CALL_LIMIT_SECONDS_NO_ALARM = 5.0
+
+
 def check_dollar_quotes(failures):
     """Dollar quotes must reach policy as literals; comments cannot quote later lines."""
     keep = sampler(12)
@@ -3408,22 +3664,30 @@ def check_dollar_quotes(failures):
     expect("cat <<'ONE'\n' literal\nONE\ncat <<'TWO'\n.env docs\nTWO\n")
     for access in ("cat .env", "printf safe >.env"):
         expect('echo "first\n<<\'true\'\n"\n' + access + '\necho "\ntrue\n"', env=True)
-    import time
-    # Where there is no alarm signal each hook call starts two interpreters (hook and worker),
-    # which hosted Windows runners do slowly; there the bound is half the hosts' 10 second
-    # hook timeout per call.
-    limit = 6 if CAN_ALARM else 4 * 5
+    # Deeply nested groups refuse as too large, and each hook call does so in time. The bound
+    # is per call, on the wall clock of the hook process alone.
+    limit = DOLLAR_GROUPS_CALL_LIMIT_SECONDS if CAN_ALARM else DOLLAR_GROUPS_CALL_LIMIT_SECONDS_NO_ALARM
     for groups in pick((300, 70000, 100000), 1):
-        started = time.monotonic()
-        expect("(" * groups + "git status" + ")" * groups,
-               git=True, env=True, reason="too large", always=True)
-        tick()
-        took = time.monotonic() - started
-        if os.environ.get("GUARD_SUITE_TIMINGS"):
-            print("timing: dollar quotes, %d groups, four hook calls took %.1fs" % (groups, took))
-        if took >= limit:
-            failures.append("dollar quotes: %d groups took %.1fs across four hook calls, over %ds"
-                            % (groups, took, limit))
+        command = "(" * groups + "git status" + ")" * groups
+        for hook in (GIT_HOOK, ENV_HOOK):
+            for tool in ("Bash", "Monitor"):
+                payload = dict(call(tool, command=command), cwd=ROOT)
+                verdict, why, took = hook_bytes(hook, json.dumps(payload).encode("utf-8"),
+                                                timeout=10)
+                union_property(hook, payload, verdict, why)
+                legacy = legacy_deny(hook, payload)
+                expected = legacy.reason if legacy else "too large"
+                if os.environ.get("GUARD_SUITE_TIMINGS"):
+                    print("timing: dollar quotes, %d groups, %s/%s took %.2fs"
+                          % (groups, os.path.basename(hook), tool, took))
+                tick(2)
+                if verdict != "deny" or expected not in why:
+                    failures.append("dollar quotes: %d groups [%s/%s]: expected a deny citing %r, "
+                                    "got %s: %s" % (groups, os.path.basename(hook), tool,
+                                                    expected[:60], verdict, why[:120]))
+                if took >= limit:
+                    failures.append("dollar quotes: %d groups [%s/%s] took %.2fs, over %.1fs"
+                                    % (groups, os.path.basename(hook), tool, took, limit))
 
 
 def check_code_sinks(failures):
@@ -3438,8 +3702,10 @@ def check_code_sinks(failures):
                 payload = dict(call(tool, command=command), cwd=ROOT)
                 verdict, why = hook_reason(hook, payload)
                 want = union_expectation(hook, payload) if owner is None else "deny"
+                if owner not in (None, hook):
+                    continue
                 tick()
-                if (owner == hook and verdict != "deny") or (owner is None and verdict != want):
+                if verdict != want:
                     failures.append("code-sink %r [%s/%s]: expected %s, got %s: %s"
                                     % (command, os.path.basename(hook), tool,
                                        "deny" if owner else "allow", verdict, why))
@@ -3556,8 +3822,10 @@ def check_code_sink_closure(failures):
                     envelope = dict(call(tool, command=command), cwd=ROOT)
                     verdict, why = hook_reason(hook, envelope)
                     want = union_expectation(hook, envelope, denied)
+                    if denied and hook != owner:
+                        continue
                     tick()
-                    if (denied and hook == owner and verdict != "deny") or (not denied and verdict != want):
+                    if verdict != want:
                         failures.append("code-sink closure %r [%s/%s]: expected %s, got %s: %s"
                                         % (command, os.path.basename(hook), tool,
                                            "deny" if denied else "allow", verdict, why))
@@ -3612,8 +3880,10 @@ def check_other_code_consumers(failures):
                 envelope = dict(call(tool, command=command), cwd=ROOT)
                 verdict, why = hook_reason(hook, envelope)
                 want = union_expectation(hook, envelope) if owner is None else "deny"
+                if owner not in (None, hook):
+                    continue
                 tick()
-                if (owner == hook and verdict != "deny") or (owner is None and verdict != want):
+                if verdict != want:
                     failures.append("other consumer %r [%s/%s]: expected %s, got %s: %s"
                                     % (command, os.path.basename(hook), tool,
                                        "deny" if owner else "allow", verdict, why))
@@ -3697,8 +3967,10 @@ def check_consumer_input_isolation(failures):
                     envelope = dict(call(tool, command=command), cwd=ROOT)
                     verdict, why = hook_reason(hook, envelope)
                     want = union_expectation(hook, envelope, denied)
+                    if denied and hook != owner:
+                        continue
                     tick()
-                    if (denied and owner == hook and verdict != "deny") or (not denied and verdict != want):
+                    if verdict != want:
                         failures.append("consumer isolation %r [%s/%s]: expected %s, got %s: %s"
                                         % (command, os.path.basename(hook), tool,
                                            "deny" if denied else "allow", verdict, why))
@@ -3840,7 +4112,9 @@ def check_slow_payloads(failures):
     cases = [(hook, label, payload) for hook in (GIT_HOOK, ENV_HOOK)
              for label, payload in slow_payloads()]
     # Through the env hook each of these runs to the union's deadline, so the quick tier
-    # takes one through the git hook; its deadline through a hook is a union-failures row.
+    # takes one through the git hook. A hook stopped at that deadline is the parser timeout
+    # row of check_union_failures, through the env hook in the quick tier and through both
+    # hooks in the full suite.
     for hook, label, payload in (cases[:1] if QUICK else cases):
         raw = json.dumps(payload).encode("utf-8")
         verdict, reason, elapsed = hook_bytes(hook, raw, timeout=8.5)
@@ -4125,23 +4399,53 @@ def check_union_limits(failures):
 def check_lists(failures):
     """Each hook's deny and allow lists and envelopes, then the cross-guard allows: an envelope
     reaches BOTH hooks, so anything one guard allows must survive the other. This is what makes
-    a doc that names .env.local and quotes a destructive git command writable under Codex."""
-    for hook, denied, allowed, deny_calls, allow_calls, sizes in (
-        (GIT_HOOK, GIT_DENY, GIT_ALLOW, GIT_DENY_CALLS, GIT_ALLOW_CALLS, (40, 6, 3, 2)),
-        (ENV_HOOK, ENV_DENY, ENV_ALLOW, ENV_DENY_CALLS, ENV_ALLOW_CALLS, (12, 8, 6, 4)),
-    ):
-        for command in pick(denied, sizes[0]):
+    a doc that names .env.local and quotes a destructive git command writable under Codex.
+    The release rows run whole in both tiers, and first the old checks' own verdict on each is
+    pinned: a change to the old checks shows here even where the parser still denies."""
+    check_release_rows_old_half(failures)
+    for hook, kind, sizes in ((GIT_HOOK, "GIT", (40, 6, 3, 2)), (ENV_HOOK, "ENV", (12, 8, 6, 4))):
+        for command in release_then_spread(kind + "_DENY", globals()[kind + "_DENY"], sizes[0]):
             check(failures, hook, command, {"tool_input": {"command": command}}, True)
-        for command in pick(allowed, sizes[1]):
+        for command in release_then_spread(kind + "_ALLOW", globals()[kind + "_ALLOW"], sizes[1]):
             check(failures, hook, command, {"tool_input": {"command": command}}, False)
-        for label, payload in pick(deny_calls, sizes[2]):
+        for label, payload in release_then_spread(kind + "_DENY_CALLS",
+                                                  globals()[kind + "_DENY_CALLS"], sizes[2]):
             check(failures, hook, label, payload, True)
-        for label, payload in pick(allow_calls, sizes[3]):
+        for label, payload in release_then_spread(kind + "_ALLOW_CALLS",
+                                                  globals()[kind + "_ALLOW_CALLS"], sizes[3]):
             check(failures, hook, label, payload, False)
-    for label, payload in pick(GIT_ALLOW_CALLS, 2):
+    for label, payload in release_then_spread("GIT_ALLOW_CALLS", GIT_ALLOW_CALLS, 2):
         check(failures, ENV_HOOK, label + " [seen by env guard]", payload, False)
-    for label, payload in pick(ENV_ALLOW_CALLS, 2):
+    for label, payload in release_then_spread("ENV_ALLOW_CALLS", ENV_ALLOW_CALLS, 2):
         check(failures, GIT_HOOK, label + " [seen by git guard]", payload, False)
+
+
+def check_release_rows_old_half(failures):
+    """The old checks alone refuse every deny row and allow every allow row of the release
+    lists, the cross-guard allows included, and give each release reason row its kind of
+    reason. One assertion per row."""
+    for hook, kind, other in ((GIT_HOOK, "GIT", ENV_HOOK), (ENV_HOOK, "ENV", GIT_HOOK)):
+        rows = [(hook, command, {"tool_input": {"command": command}}, denied)
+                for name, denied in ((kind + "_DENY", True), (kind + "_ALLOW", False))
+                for command in RELEASE[name]]
+        rows += [(judge, label, payload, denied and judge == hook)
+                 for name, denied in ((kind + "_DENY_CALLS", True), (kind + "_ALLOW_CALLS", False))
+                 for label, payload in RELEASE[name]
+                 for judge in ((hook,) if denied else (hook, other))]
+        for judge, label, payload, denied in rows:
+            legacy = legacy_deny(judge, payload)
+            tick()
+            if bool(legacy) != denied:
+                failures.append("old checks: %s should %s but %s: %s" % (
+                    os.path.basename(judge), "DENY" if denied else "ALLOW",
+                    "denied" if legacy else "allowed", label))
+    for label, command, denied, kind in RELEASE["REASON_CHECKS"]:
+        legacy = legacy_deny(ENV_HOOK, {"tool_input": {"command": command}})
+        reason = getattr(legacy, "reason", "")
+        tick()
+        if (bool(legacy) != denied or (kind == "match" and KEY_REASON_MARK not in reason) or
+                (kind == "failclosed" and (KEY_REASON_MARK in reason or FAILCLOSED_MARK not in reason))):
+            failures.append("old checks: reason row %s got %r" % (label, reason[:120]))
 
 
 HOST_ENVELOPES = [
@@ -4179,8 +4483,8 @@ def check_host_envelopes(failures):
 
 def check_malformed(failures):
     """Hook input that is not a well-formed envelope denies, on both hooks."""
-    for hook, rows in ((ENV_HOOK, MALFORMED_ENV_DENY), (GIT_HOOK, MALFORMED_GIT_DENY)):
-        for label, raw_input in pick(rows, 3):
+    for hook, name in ((ENV_HOOK, "MALFORMED_ENV_DENY"), (GIT_HOOK, "MALFORMED_GIT_DENY")):
+        for label, raw_input in release_then_spread(name, globals()[name], 3):
             verdict = hook_result_raw(hook, raw_input)
             tick()
             if verdict != "deny":
@@ -4191,7 +4495,7 @@ def check_malformed(failures):
 def check_reasons(failures):
     """REASON_CHECKS: a real key-file match and a fail-closed read differently; where the old
     checks decide, their reason is the one returned."""
-    for label, command, expect_deny, kind in pick(REASON_CHECKS, 4):
+    for label, command, expect_deny, kind in release_then_spread("REASON_CHECKS", REASON_CHECKS, 4):
         verdict, reason = hook_reason(ENV_HOOK, {"tool_input": {"command": command}})
         want = union_expectation(ENV_HOOK, {"tool_input": {"command": command}}, expect_deny)
         tick()
@@ -4201,9 +4505,16 @@ def check_reasons(failures):
             continue
         legacy = legacy_deny(ENV_HOOK, {"tool_input": {"command": command}})
         if legacy:
+            tick()
             if reason != legacy.reason:
                 failures.append("reason-check: legacy reason drift: %s" % label)
-            continue
+            # A row added since the release names the parser's kind of refusal; where the old
+            # checks refuse first, the kind is the one their rule gives.
+            if (label, command, expect_deny, kind) not in RELEASE["REASON_CHECKS"]:
+                kind = "failclosed" if legacy.rule == "fail-closed" else "match"
+        # Whichever half refused, the reason says what kind of refusal it is.
+        if kind is not None:
+            tick()
         if kind == "match" and KEY_REASON_MARK not in reason:
             failures.append(
                 "reason-check: %s should cite a protected-path match" % label)
@@ -4294,17 +4605,20 @@ def main(argv=None):
                                                     time.monotonic() - started))
     failures.extend(UNION_PROPERTY_FAILURES.values())
     print("union property: %d inputs judged by the old checks, %d of them denied there and "
-          "compared; %d allow expectations converted to deny" % (
-              len(UNION_INPUTS), len(UNION_COMPARED), len(UNION_CONVERSIONS)))
+          "compared, %d in fixture trees without a .git folder not compared; %d allow "
+          "expectations converted to deny, of %d pinned" % (
+              len(UNION_INPUTS), len(UNION_COMPARED), len(UNION_UNCOMPARED),
+              len(UNION_CONVERSIONS), len(PINNED_CONVERSIONS)))
     skipped = sum(len(items) for items in SKIPS.values())
     print("skipped on this system: %d families or cases%s" % (skipped, ":" if skipped else ""))
     for reason, items in sorted(SKIPS.items()):
         print("  %d because %s: %s" % (len(items), reason, "; ".join(items)))
-    report =os.environ.get("GUARD_CONVERSIONS_REPORT")
+    failures.extend(skip_failures())
+    report = os.environ.get("GUARD_CONVERSIONS_REPORT")
     if report:
         with open(report, "w", encoding="utf-8") as handle:
             json.dump({"assertions": UNION_CONVERSION_CHECKS,
-                       "inputs": list(UNION_CONVERSIONS.values())}, handle, indent=2)
+                       "inputs": sorted(UNION_CONVERSIONS.items())}, handle, indent=2)
     tier = "quick tier" if QUICK else "full suite"
     elapsed = time.monotonic() - suite_started
     if failures:

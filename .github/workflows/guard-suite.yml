@@ -34,6 +34,7 @@ on:
       - "scripts/test-git-guard"
       - "scripts/test-windows-guards"
       - ".github/workflows/guard-suite.yml"
+  workflow_dispatch:
 
 jobs:
   # The full suite took 285 to 402 seconds on hosted runners.
@@ -64,8 +65,10 @@ jobs:
     defaults:
       run:
         shell: bash
+    # Hosted Windows runners may create symbolic links: a link family skipped here fails.
     env:
       GUARD_SUITE_TIMINGS: "1"
+      GUARD_SUITE_REQUIRE_LINKS: "1"
     steps:
       - uses: actions/checkout@v4
 
