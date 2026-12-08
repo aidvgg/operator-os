@@ -69,9 +69,10 @@ where it appears. On native Windows only the operator path is supported, as the 
 says; for everything else use WSL.
 
 **Native Windows.** Git for Windows runs the repository's pre-commit and pre-push hooks locally.
-On pushes and pull requests to `main`, the Windows CI job runs the two guard suites, the doctor,
-the adapter check and fixtures, the line budget tests, and a reader smoke check in both slash
-spellings. Git hook execution is a separate local check.
+On pushes and pull requests to `main`, Windows CI runs both guard suites, the doctor, the adapter
+check and fixtures, the line budget tests, and a reader smoke check in both slash spellings. It
+also runs `scripts/test-horizon` and `scripts/test-doctor-windows`. The latter checks how the two
+PDF generators select Chrome. Git hook execution is a local check.
 
 - Install Git for Windows. Its bundled shell, Git Bash, is the shell git runs the hooks in, and
   the one to type this file's commands into. The git hooks take `python3` or `python`, whichever
@@ -89,7 +90,7 @@ spellings. Git hook execution is a separate local check.
   one.
 - Not verified on Windows: Codex and Grok Build actually running the guard hooks there, and the
   developer suites the CI workflow lists as Linux-only. The rest of sections 3 to 6 (launchd, the
-  Keychain, the PDF and media tools) is untested natively.
+  Keychain, end-to-end PDF rendering and the media tools) is untested natively.
 
 From the repo root.
 
@@ -148,7 +149,7 @@ guard, not isolation. If you would rather have background agents isolated, chang
 
 | You want | Install |
 |---|---|
-| PDF proposals and invoices | Node (any current LTS) and Google Chrome. Both generators look for Chrome under `ProgramFiles`, `ProgramFiles(x86)` and `LOCALAPPDATA` on Windows. On Linux they also look for `google-chrome`, `google-chrome-stable`, `chromium` and `chromium-browser` on the default paths. Set `CHROME_BIN` to use another installation. |
+| PDF proposals and invoices | Node (any current LTS) and Google Chrome or Chromium. Set `CHROME_BIN` to the browser executable to select it. Proposals also accept `--chrome <path>` and try that first. The Windows defaults are `Google/Chrome/Application/chrome.exe` under `ProgramFiles`, then `ProgramFiles(x86)`, then `LOCALAPPDATA`. On Linux the generators search the default paths for `google-chrome`, `google-chrome-stable`, `chromium` and `chromium-browser`. |
 | `scripts/pdf-check` validation | poppler: `brew install poppler` on macOS, your distribution's `poppler-utils` package on Linux |
 | The legacy `.docx` generators | `npm install docx` at the repo root |
 | Encrypted off-site backup | `rclone`, configured with a remote (`gdrive:Backups` by default, override with `OPERATOR_OS_BACKUP_REMOTE`), then `scripts/backup-sensitive --init` once to mint the Keychain passphrase. Every other mode reads that passphrase and fails loudly if it is missing. On Linux there is no Keychain: set `OPERATOR_OS_BACKUP_PASSPHRASE_FILE` to a 0600 file outside the repo (for example `~/.config/operator-os/backup-pass`), run `scripts/backup-sensitive --init` once with it set to mint the passphrase into that file, and use a cloud remote of your own; `--ask-pass` types the passphrase instead of reading any store. |
@@ -166,6 +167,10 @@ Claude Code uses `~/.claude/CLAUDE.md` and `~/.claude/settings.json`. Codex uses
 `hooks.json` under `CODEX_HOME` when set, otherwise under `~/.codex`. Trust the new user-level
 Codex hooks in `/hooks`. A recorded decline silences existing budget hooks. Grok Build has no
 session-start budget prompt.
+
+If neither host folder exists, an approved ensure prints `Line budget: no host folder found.` and
+exits 0. The installer's `--check` prints the same line and exits 1. When you change a recorded
+decision, the first copy is kept beside it as `loc-budget.json.bak-loc-budget`.
 
 ---
 
@@ -381,6 +386,12 @@ other skill under both `.agents/skills/<name>/` and `.claude/skills/<name>/` (th
 `scripts/sync-agent-adapters --check` is the read-only version and prints
 `agent-adapters: clean (N generated surfaces)` when nothing has drifted, where N is the count of
 paths listed under `generated_surfaces` in the registry.
+
+In a Windows checkout, `--write` also repairs the Git index modes of the tracked generator
+(`100755`) and its tracked generated files (`100644`). It preserves their staged content.
+If only the generator and `AGENTS.md` have the wrong modes, it prints
+`agent-adapters: updated scripts/sync-agent-adapters, AGENTS.md`. A second run on the shipped
+tree prints `agent-adapters: clean (80 generated surfaces)`. Stage any regenerated content by path.
 
 There is deliberately no `.claude/commands/plan.md`. Claude Code owns `/plan` as its built-in plan
 mode, so the generator skips that one file and planning routes through a natural-language alias

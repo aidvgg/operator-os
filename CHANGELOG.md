@@ -10,10 +10,10 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
 
 Two things in one release. The operator path (both guards, the git hooks, the doctor, the adapter
 generator, `scripts/read-context` and the proposal generator) now works on native Windows under Git
-for Windows. The new `windows` CI job exercises the guards, doctor, adapters, reader and line
-budget. The `run-coding-session` skill now plans and builds with an interview, a spec and tickets,
-using seven vendored plan-and-build skills. Existing Codex clones must re-arm hook trust because
-`.codex/hooks.json` changed.
+for Windows. The new `windows` CI job exercises the guards, doctor, deadline clock, adapters,
+reader, Chrome discovery and line budget. The `run-coding-session` skill now plans and builds with
+an interview, a spec and tickets, using seven vendored plan-and-build skills. Existing Codex clones
+must re-arm hook trust because `.codex/hooks.json` changed.
 
 It also carries what was merged since 2.3.0: a local outreach report, a detailed weekly brief,
 more proposal table options and an optional add-on for a self-hosted Rakazo server.
@@ -42,8 +42,8 @@ section 7, Upgrades.
   (300 by default) or a decline. Grok Build has no budget prompt at session start. To record either
   answer, run `python3 skills/run-coding-session/scripts/install_loc_budget.py --approve N --by NAME`
   or use `--decline --by NAME`, then commit `knowledge/ops/loc-budget.json`. With approval, the
-  next ensure recognizes a hand install and, on Windows, replaces an old bare script command in
-  place with one that names the interpreter. In Codex, use `/hooks` to trust the new user-level
+  installer recognizes an existing hook for this checker. On Windows it updates an old bare script
+  command in place to start with `python3`. In Codex, use `/hooks` to trust the user-level
   SessionStart and Stop entries as well as the project hooks.
 - A later decline silences installed budget hooks. For permanent removal, keep the decline
   recorded. Delete just the `loc_budget.py` hook entries from Claude Code's `settings.json` and
@@ -124,13 +124,15 @@ section 7, Upgrades.
 - The net line budget is installed only on the operator's recorded approval, asked at first setup
   and wired at session start, where it used to be an install the operator ran by hand and agents
   never ran. `install_loc_budget.py` with no argument now runs the ensure step instead of
-  installing. The checker's default budget is the approved number, and 300 without an approved
-  record; a `LOC_BUDGET` value that is not a whole number from 1 to 999999999 is ignored with one
-  line. Installed commands start under Git Bash and Windows PowerShell even when the checkout path
-  contains an apostrophe. A Claude rule path containing a space gets a sentence in place of the old
-  `@` pointer. The installer reports an absent host folder when it finds neither host. For files it
-  changes, it saves the first copy, preserves Markdown bytes outside the rule pointer and serializes
-  the JSON hook settings anew.
+  installing unconditionally. The default session limit is the approved number, or 300 without an
+  approval. A positive `LOC_BUDGET` of up to nine ASCII digits overrides that default. An invalid
+  value prints one warning and the checker uses the default. The printed approval command and hook
+  commands work in Git Bash and Windows PowerShell with an apostrophe in the checkout path.
+  Repeating ensure keeps one hook per event on a fresh installation. A Claude rule path containing
+  a space gets a sentence in place of the old `@` pointer. With neither host folder present,
+  an approved ensure and `--check` print `Line budget: no host folder found.` Ensure exits 0
+  and the check exits 1. Edits to Markdown rule files preserve the byte-order mark and line
+  endings. Changes to JSON hook settings reserialize the file.
 - Installer limits. A replaced Windows file inherits its folder's access rules and can lose explicit
   file permissions. Concurrent installations can lose the first backup. A folder that forbids
   deletion can retain a temporary file and backup. A 4,301-digit integer in JSON can stop the run,
@@ -169,7 +171,7 @@ section 7, Upgrades.
   WSL's included, does not.
 - `user_invoked`, one optional boolean on a `skill_adapters` row in `ai/AGENT_ROUTES.json`. True
   writes `disable-model-invocation: true` into the frontmatter of that skill's generated adapters;
-  absent or false renders the same bytes as before. A non-boolean is a configuration error naming
+  absent or false omits that frontmatter line. A non-boolean is a configuration error naming
   the row, and `--check` reports an adapter that disagrees with its row as stale. Whether a host
   obeys the flag at run time is the host's behaviour and is not tested here.
 - Seven vendored skills for planning and building code: `grill-me`, `grilling`, `to-spec`,
@@ -186,16 +188,15 @@ section 7, Upgrades.
   stuck worker through the real hook, the backslash and short-name spellings, the two interpreter
   variables that swap the worker for a program printing `null` (through both hooks and
   `scripts/agent-guard`), and a parse of each Windows form by Windows PowerShell itself.
-- `scripts/test-agent-adapters`: drives the generator's command line on a throwaway copy of the
-  repository for the `user_invoked` flag (rendered on both hosts, malformed values rejected,
-  disagreement caught, unflagged rows unchanged, flagged rows carrying it), the Windows mode
-  rule, the verdicts of the staged check, and a cap on the git processes one run may start.
-- A `windows` CI job on `windows-latest`: the guard suite, the Windows guard suite, the doctor, the
-  adapter check, the adapter suite, the line budget tests and a `scripts/read-context` smoke in
-  both slash spellings. The developer suites that need symlink privilege, `os.getuid` or the
-  Unix-only `termios` module, or
-  that start an extensionless script or shell stub as a program, stay Linux-only, and the workflow
-  names them. The Linux job keeps every step and gains the two new suites.
+- `scripts/test-agent-adapters` exercises the generator in disposable repositories. It covers
+  `user_invoked` on both hosts, invalid flag values, stale adapters, vendored skill instructions,
+  staged checks and the number of Git processes a run starts. Windows cases cover index mode
+  repair in a repository created from copied files and preservation of partially staged content.
+- The `windows-latest` job runs both guard suites, the doctor, the adapter check and fixtures,
+  the line budget tests, `scripts/test-horizon` and a `scripts/read-context` smoke check with
+  both slash spellings. Both CI jobs run `scripts/test-doctor-windows` for non-ASCII checkout
+  paths, UTF-8 content and closed decision reviews. Its Chrome discovery case runs on Windows.
+  Linux also gains `scripts/test-windows-guards` and `scripts/test-agent-adapters`.
 - A read-only local CSV or Excel outreach report with dated follow-ups and source gaps.
   Configured trackers also appear in the offline morning brief.
 - A detailed weekly business brief with current and prior-week evidence, and optional
@@ -208,8 +209,8 @@ section 7, Upgrades.
 - The line budget approval record, `knowledge/ops/loc-budget.json` (decision, number, date and who),
   one per instance; none ships with the template. `install_loc_budget.py` gains the modes
   `--ensure`, `--approve N --by NAME` and `--decline --by NAME` beside `--check`, and unknown
-  arguments or two modes at once are refused. NAME is given once, in at most 80 printable
-  characters.
+  arguments or two modes at once are refused. The optional `--by NAME` accepts one name of up
+  to 80 printable characters and defaults to `operator`.
 - `scripts/loc-budget-ensure`, the session-start entry that runs the ensure step, wired as a third
   `SessionStart` entry in `.claude/settings.json` and `.codex/hooks.json` (with its `commandWindows`
   form). `skills/onboard` gains step E5, which asks for the number or a no and records it.
@@ -219,15 +220,28 @@ section 7, Upgrades.
 
 ### Fixed
 
-- A failed approval or decline preserves the previous line budget record, and
-  `loc_budget.py check --base <commit>` measures all tickets together against the approved budget.
-- On Windows, `python scripts/sync-agent-adapters --write` repairs the Git index modes it checks,
-  including the generator's own executable bit in repositories created from copied files.
-- On Windows, the doctor and clock read UTF-8 regardless of the code page, the doctor accepts
-  checkout paths with non-ASCII letters, the reader refuses paths that escape through a junction,
-  and the proposal and invoice generators find Chrome in its standard locations.
-- Both guard hooks now refuse a JSON value that is not an object, and the Windows env guard counts
-  each distinct short-looking name once toward its limit of 64.
+- Replacing a line budget decision keeps the first record in
+  `knowledge/ops/loc-budget.json.bak-loc-budget`. If the record write fails, the installer keeps
+  the old decision, prints `could not record the line budget in <path>: <error>` and exits 1.
+- `loc_budget.py check --base <commit>` measures the working tree from the specified commit
+  using the approved line budget. It prints the resolved commit's full hash. An invalid commit
+  gives `check --base requires one valid commit` and exit 2.
+- On Windows, `python scripts/sync-agent-adapters --write` sets the tracked generator to
+  `100755` and tracked generated files to `100644` in the Git index. It lists changed paths
+  after `agent-adapters: updated` and preserves the content already staged for each path.
+- On Windows, the doctor and deadline clock read and print UTF-8 even with Python's UTF-8 mode
+  off. The full scan works from a non-ASCII checkout path, and closed decision reviews drop out
+  of both the clock and the doctor's overdue count.
+- For a tracked path that leaves the checkout through a Windows directory junction, either slash
+  spelling gives exit 1. The only output is `read-context: symlinks are outside this reader's scope`
+  on stderr.
+- Both PDF generators look for `Google/Chrome/Application/chrome.exe` under `ProgramFiles`,
+  `ProgramFiles(x86)` and `LOCALAPPDATA`, in order. An existing `CHROME_BIN` path takes
+  precedence. The proposal generator tries its `--chrome` argument first.
+- For a non-object JSON value the git guard gives
+  `Expected a JSON object [malformed hook input, failing closed]`. The Windows env guard counts
+  each distinct short-looking name once, including redirection targets. A command with 64 is
+  within the cap. The 65th distinct name triggers a refusal.
 - On a Windows checkout with `core.autocrlf=true` an operator could not regenerate the views or get
   a clean doctor, because both tools read file modes from the filesystem and built backslash paths
   that matched nothing. The fixes are under Changed.

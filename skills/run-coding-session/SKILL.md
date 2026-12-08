@@ -120,11 +120,10 @@ Before implementation:
 3. Mark acceptance tests, public contracts, migrations, and quality gates as protected surfaces.
 4. Demonstrate a red test for a bug or new behavior when the repository can express one without
    fabricating an implementation.
-5. If the operator approved the ΔLOC budget (recorded in `loc-budget.json` under `knowledge/ops/`, asked at
-   first setup and wired at session start), record the budget N from
-   [`references/delta-loc-budget.md`](references/delta-loc-budget.md). The default is the approved
-   number and only the user raises it. Record the build's base commit before the first ticket.
-   N covers the whole build, every ticket together.
+5. If the operator approved a line budget, take N from the resulting `loc-budget.json` under
+   `knowledge/ops/` in the operator repository. Record N and the target's base commit before the
+   first ticket. N covers all tickets together. Only the user can raise it. The counting rules are in
+   [`references/delta-loc-budget.md`](references/delta-loc-budget.md).
 6. Move the task to `READY` only when every criterion is falsifiable and no product decision is
    hiding inside implementation.
 
@@ -152,8 +151,9 @@ contract revision and an explicit reason before implementation continues.
 After each slice, run the narrowest relevant checks. Before evaluation, run the unified task gate
 and, when the operator approved the ΔLOC budget, run
 `python3 skills/run-coding-session/scripts/loc_budget.py check --base <commit> --repo <target>`.
-Use the build's recorded base commit so the measurement includes every builder's tickets. A plain
-`check` uses a session baseline when one exists. Inspect the diff for scope drift, placeholders,
+Verify the hash in `(measured against <hash>)` is the recorded base. The whole-build check uses
+the recorded approval even if a builder session has a different limit. A plain `check` uses the
+latest live session baseline when one exists. Inspect the diff for scope drift, placeholders,
 duplicated patterns, unhandled states, public contract changes and unrelated edits. Fit an overrun
 by deleting what the change made obsolete, never by cutting tests or required behavior.
 

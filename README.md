@@ -142,8 +142,9 @@ generated instruction views (`GEMINI.md`, `.github/copilot-instructions.md`) tha
 canonical files. `ai/AGENT_ROUTES.json` owns the routing; `scripts/sync-agent-adapters --write`
 generates `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, the daily-log workflow views,
 and one discovery adapter per skill under `.agents/skills/` and `.claude/skills/`; none of them is
-hand-edited, and `repo-doctor` blocks the commit if one drifts. Discovery is separate from
-ownership: a skill is owned by `skills/<name>/SKILL.md`, and the per-host adapters only point there.
+hand-edited, and `repo-doctor` blocks the commit if one drifts. Each adapter names its
+canonical `skills/<name>/SKILL.md`. Vendored adapters also point
+to the local corrections in `skills/VENDORED.md` to apply before following the upstream steps.
 
 ## Requirements
 
@@ -155,10 +156,11 @@ these for you and tells you what is missing.
 - **node** (any current LTS). Both PDF generators (`skills/proposal-creator` and
   `skills/invoice-creator`) are JavaScript run by node. `npm install` is needed only for the legacy
   `.docx` path.
-- **Google Chrome** or Chromium for the PDF generators. Both search the standard Windows Chrome
-  locations under `ProgramFiles`, `ProgramFiles(x86)` and `LOCALAPPDATA`, the default macOS
-  location, and the Linux paths for `google-chrome`, `google-chrome-stable`, `chromium` and
-  `chromium-browser`. Set `CHROME_BIN` to use a different executable.
+- **Google Chrome** or Chromium for the PDF generators. Set `CHROME_BIN` to choose an executable.
+  The proposal generator tries `--chrome <path>` first. On Windows both look for
+  `Google/Chrome/Application/chrome.exe` under `ProgramFiles`, `ProgramFiles(x86)` and
+  `LOCALAPPDATA`, in that order. They also check the standard macOS Chrome and Chromium apps and
+  the Linux paths for `google-chrome`, `google-chrome-stable`, `chromium` and `chromium-browser`.
 - **poppler** (`pdfinfo`, `pdftotext`, `pdffonts`) for `scripts/pdf-check`.
 - **rclone** plus a configured cloud remote, only if you use the encrypted off-site backup.
 - **Docker** on a Linux host that stays on, only if you use the optional Rakazo add-on

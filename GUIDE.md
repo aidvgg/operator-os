@@ -25,8 +25,8 @@ answering questions. After that, a normal day is a few sentences.
 - A Mac or a Linux computer. On Windows, install WSL first (Windows Subsystem for Linux, a free
   Microsoft feature that gives you a Linux terminal inside Windows) and do everything below inside
   it. Git for Windows runs the commit and push hooks locally. Windows CI checks the two guards,
-  the health checker, the adapter generator, the file reader and the line budget. See `SETUP.md`
-  section 2 for the native Windows setup.
+  the health checker, the deadline clock, the adapter generator, the file reader, the line budget
+  and how the PDF tools find Chrome. See `SETUP.md` section 2 for the native Windows setup.
 - Claude Code, the AI coding agent this was built for. Get it from
   https://claude.com/claude-code and follow the install steps there. It needs a Claude
   subscription or an API budget; that is the one running cost.
@@ -239,8 +239,9 @@ The five messages you are most likely to see, and what to say.
 - `money: FAIL - collected mismatch: computed $0 but register states $10,000, refusing to write
   wrong numbers` means two money files disagree and the agent stopped rather than guess. Say: "reconcile
   the invoice summary and rerun money."
-- `FAIL: no Chrome binary found ... HTML was written; PDF was not.` means Google Chrome is not
-  installed, so no PDF. Install Chrome and say: "make the PDF again."
+- `FAIL: no Chrome binary found` means the proposal generator saved the HTML but could not find
+  a browser to make the PDF. Install Chrome or set `CHROME_BIN` to its executable, then ask your
+  agent to make the PDF again.
 
 A PDF is good when the checker prints `PASS <file>`. If it prints `FAIL <file> [header]: no
 %PDF-1.x header (a text file with a .pdf name?)`, the file is not a real PDF; say "regenerate it."

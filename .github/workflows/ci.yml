@@ -26,6 +26,9 @@ jobs:
       - name: Run repo-doctor
         run: ./scripts/repo-doctor
 
+      - name: Run Windows doctor fixtures
+        run: env -u PYTHONUTF8 python scripts/test-doctor-windows
+
       - name: Run operator workflow fixtures
         run: |
           python -m pip install openpyxl==3.1.5
@@ -103,16 +106,17 @@ jobs:
   # The Windows job uses the runner's default Git line-ending settings. It starts extensionless
   # Python scripts through the interpreter and checks executable modes in the Git index.
   # Repository Git hooks run during local commits and pushes.
-  # Linux-only, by design: test-doctor-start-cache and test-read-context need symlink privilege
-  # (and os.getuid), test-agent-mutate needs the Unix-only termios module, test-artifact-receipt,
-  # test-extract-pdf-text, test-transcribe-media, test-scan-transcript-loops and
-  # test-invoice-arithmetic start an extensionless script or a shell stub as a program.
+  # The full test-read-context and test-doctor-start-cache suites create symlinks. The cache
+  # also uses POSIX ownership. Linux runs both. test-agent-mutate needs Unix terminals.
+  # test-artifact-receipt, test-extract-pdf-text, test-transcribe-media, test-scan-transcript-loops
+  # and test-invoice-arithmetic start an extensionless script or a shell stub as a program.
   # test-funnel also starts an extensionless program and uses openpyxl for workbook fixtures.
-  # test-operator-workflows and test-horizon cover daily workflows in the Linux developer job.
-  # test-proposal-layout uses that job's Node installation to check the generated proposal HTML.
+  # Linux covers daily workflow integration in test-operator-workflows and generated HTML
+  # in test-proposal-layout.
   # test-rakazo-host needs Unix pseudo-terminals and executable stand-ins. test-agent-git links
   # its wrapper and interpreter into PATH and runs an extensionless git stand-in.
-  # The other developer suites, compile step and Node check run in the Linux job.
+  # test-research-doctrine-absence, test-doctor-tombstone-prefilter, test-doctor-secret-prefix
+  # and test-ledger-index also run only on Linux, along with the Python and Node syntax checks.
   windows:
     runs-on: windows-latest
     # The guard suite takes about a minute and the adapter suite about a minute and a half on a
@@ -129,6 +133,11 @@ jobs:
         with:
           python-version: "3.13"
 
+      # The Chrome discovery fixture invokes both document generators with Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Run git guard fixtures
         run: python scripts/test-git-guard
 
@@ -137,6 +146,12 @@ jobs:
 
       - name: Run repo-doctor
         run: python scripts/repo-doctor
+
+      - name: Run Windows doctor fixtures
+        run: env -u PYTHONUTF8 python scripts/test-doctor-windows
+
+      - name: Run horizon fixtures
+        run: env -u PYTHONUTF8 python scripts/test-horizon
 
       - name: Check generated agent adapters are current
         run: python scripts/sync-agent-adapters --check
