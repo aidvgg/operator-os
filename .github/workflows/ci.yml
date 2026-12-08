@@ -119,8 +119,8 @@ jobs:
   # and test-ledger-index also run only on Linux, along with the Python and Node syntax checks.
   windows:
     runs-on: windows-latest
-    # The guard suite's quick tier takes about two and a half minutes and the adapter suite about
-    # a minute and a half on a desktop; hosted runners are slower, so leave room.
+    # The guard suite's quick tier took under four minutes on a hosted runner and the adapter
+    # suite takes about a minute and a half on a desktop; leave room.
     timeout-minutes: 30
     defaults:
       run:

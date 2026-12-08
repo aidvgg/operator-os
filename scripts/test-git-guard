@@ -98,7 +98,10 @@ POSIX_OWNERSHIP = hasattr(os, "getuid")
 NO_FIFO = "this system has no named pipes (os.mkfifo)"
 NO_ALARM = "this system has no alarm signal (signal.SIGALRM)"
 NO_SYMLINK = "this user may not create symbolic links"
-NO_DEV_PATHS = "this system's git cannot open /dev/stdin or the /dev/fd path of <(...)"
+# The bash on PATH. Windows starts a bare "bash" from System32 first, which on hosted
+# runners is the WSL launcher, not the Git Bash the fixtures' shell commands are written for.
+BASH = shutil.which("bash") or "bash"
+NO_DEV_PATHS ="this system's git cannot open /dev/stdin or the /dev/fd path of <(...)"
 SKIPS = {}
 
 
@@ -1965,7 +1968,7 @@ def check_config_sources_against_git(failures):
             try:
                 before = git(["rev-list", "--count", "HEAD"], repo).stdout.strip()
                 command = template.format(cfg=cfg)
-                subprocess.run(["bash", "-c", command], cwd=repo, env=env,
+                subprocess.run([BASH, "-c", command], cwd=repo, env=env,
                                capture_output=True, text=True)
             except OSError as exc:
                 tick()
@@ -2231,7 +2234,7 @@ def check_work_loss_against_git(failures):
         # The rows put cfg in bash unquoted, which reads a backslash as an escape.
         cfg = os.path.join(template, "cfg").replace(os.sep, "/")
         # A native Windows git cannot open bash's /dev/stdin or the /dev/fd path of <(...).
-        probe = subprocess.run(["bash", "-c", "printf x | git hash-object /dev/stdin && "
+        probe = subprocess.run([BASH, "-c", "printf x | git hash-object /dev/stdin && "
                                 "git hash-object <(printf x)"], cwd=temp, env=env,
                                capture_output=True, text=True)
         dev_paths = probe.returncode == 0
@@ -2256,7 +2259,7 @@ def check_work_loss_against_git(failures):
                 # Bash 3.2 on macOS rejects |& before Git runs. Execute its
                 # equivalent stderr+stdout pipe, then judge the original syntax.
                 executed = command.replace(" |& ", " 2>&1 | ")
-                subprocess.run(["bash", "-c", executed], cwd=repo, env=env,
+                subprocess.run([BASH, "-c", executed], cwd=repo, env=env,
                                capture_output=True, text=True)
             except OSError as exc:
                 tick()
@@ -2289,9 +2292,9 @@ def check_work_loss_against_git(failures):
                             "is not set up the way it assumes" % kind)
 
 
-# Set from hosted runners: the slowest case (the env heredoc) has used up to 2.73s of CPU on
-# ubuntu-latest; windows-latest is to be measured. 4.0 leaves 1.27s (46%) over that, and stays
-# well under the union's 7 second deadline. guard-suite.yml prints each case's time.
+# Set from hosted runners, where the slowest case is the env heredoc: 1.93s and 2.73s of CPU in
+# two runs on ubuntu-latest, 2.61s on windows-latest. 4.0 leaves 1.27s (46%) over the highest,
+# and stays well under the union's 7 second deadline. guard-suite.yml prints each case's time.
 TIMING_LIMIT_SECONDS = 4.0
 
 
@@ -2679,7 +2682,10 @@ def check_symlink_targets(failures):
                 if actual != denied:
                     failures.append("active symlink library: %r should %s" % (payload, want))
             tick(2)
-            if guard.real_path(os.path.join(work, "leak-again")) != os.path.realpath(secret):
+            chained = guard.real_path(os.path.join(work, "leak-again"))
+            # Windows may spell the target with 8.3 names: then the same file, not a link, counts.
+            if chained != os.path.realpath(secret) and not (
+                    chained and not os.path.islink(chained) and os.path.samefile(chained, secret)):
                 failures.append("active symlink: resolver must follow a link chain")
             if guard.real_path("/proc/self/root" + secret) is not None:
                 failures.append("active symlink: resolver must not enter /proc")
@@ -3300,13 +3306,21 @@ def check_dollar_quotes(failures):
     for access in ("cat .env", "printf safe >.env"):
         expect('echo "first\n<<\'true\'\n"\n' + access + '\necho "\ntrue\n"', env=True)
     import time
+    # Where there is no alarm signal each hook call starts two interpreters (hook and worker),
+    # which hosted Windows runners do slowly; there the bound is half the hosts' 10 second
+    # hook timeout per call.
+    limit = 6 if CAN_ALARM else 4 * 5
     for groups in pick((300, 70000, 100000), 1):
         started = time.monotonic()
         expect("(" * groups + "git status" + ")" * groups,
                git=True, env=True, reason="too large", always=True)
         tick()
-        if time.monotonic() - started >= 6:
-            failures.append("dollar quotes: %d groups exceeded 6s across four hook calls" % groups)
+        took = time.monotonic() - started
+        if os.environ.get("GUARD_SUITE_TIMINGS"):
+            print("timing: dollar quotes, %d groups, four hook calls took %.1fs" % (groups, took))
+        if took >= limit:
+            failures.append("dollar quotes: %d groups took %.1fs across four hook calls, over %ds"
+                            % (groups, took, limit))
 
 
 def check_code_sinks(failures):

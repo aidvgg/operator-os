@@ -266,8 +266,8 @@ def real_path(path):
         return memo[path]
     result = None
     if isinstance(path, str) and os.path.isabs(path) and "\x00" not in path:
-        pending = [part for part in path.split("/") if part]
-        resolved, hops, result = "/", 0, "/"
+        root, pending = path_parts(path)
+        resolved, hops, result = root, 0, root
         while pending:
             part = pending.pop(0)
             if part == ".":
@@ -292,13 +292,37 @@ def real_path(path):
             if hops > LINK_HOPS:
                 result = None
                 break
-            if target.startswith("/"):
-                resolved = "/"
-            pending[:0] = [item for item in target.split("/") if item]
+            target_root, parts = path_parts(target)
+            if target_root or target[:1] in ("/", os.sep):
+                resolved = target_root or os.path.splitdrive(resolved)[0] + os.sep
+            pending[:0] = parts
         else:
             result = resolved
     memo[path] = result
     return result
+
+
+# How Windows can spell a link target: \\?\C:\x and \??\C:\x name C:\x.
+WINDOWS_PATH_PREFIX = re.compile(r"^(?:\\\\\?\\|\\\?\?\\)")
+
+
+def path_parts(path):
+    """(root, components) of a path: root is "/" for an absolute POSIX path and
+    None for a relative one. On Windows either slash separates, and the root is
+    the drive's (C:\\) or the share's."""
+    if os.name != "nt":
+        return ("/" if path.startswith("/") else None), [part for part in path.split("/") if part]
+    drive, rest = os.path.splitdrive(WINDOWS_PATH_PREFIX.sub("", path))
+    return (drive + os.sep if drive else None), [part for part in re.split(r"[\\/]", rest) if part]
+
+
+def link_keys(resolved):
+    """Case-folded spellings a resolved path is compared by. On Windows also the
+    one with 8.3 short names expanded: a link may name a file by either spelling."""
+    keys = {resolved.casefold()}
+    if os.name == "nt":
+        keys.add(os.path.realpath(resolved).casefold())
+    return keys
 
 
 def looks_like_path(value):
@@ -318,7 +342,7 @@ def linked_targets():
         for path in protected_paths():
             resolved = real_path(path)
             if resolved is not None:
-                found.add(resolved.casefold())
+                found.update(link_keys(resolved))
         _EVALUATION[key] = frozenset(found)
     return _EVALUATION[key]
 
@@ -340,7 +364,7 @@ def resolves_through_link(value, scopes):
                 continue
             expanded = os.path.join(base, expanded)
         resolved = real_path(expanded)
-        if resolved is not None and resolved.casefold() in targets:
+        if resolved is not None and link_keys(resolved) & targets:
             return True
     return False
 

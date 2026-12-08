@@ -36,9 +36,10 @@ on:
       - ".github/workflows/guard-suite.yml"
 
 jobs:
+  # The full suite took 285 to 402 seconds on hosted runners.
   full-guard-suite:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     env:
       GUARD_SUITE_TIMINGS: "1"
     steps:
@@ -55,9 +56,11 @@ jobs:
         run: ./scripts/test-windows-guards
 
   # Extensionless scripts start through the interpreter, as in ci.yml's windows job.
+  # The full suite took 41 minutes on a hosted runner: each guarded call there starts a hook
+  # and a worker interpreter.
   full-guard-suite-windows:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
