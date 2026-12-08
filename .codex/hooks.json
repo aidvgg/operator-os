@@ -1,5 +1,5 @@
 {
-  "description": "Operator OS lifecycle hooks for Codex. Counterpart of the hooks block in .claude/settings.json; both invoke the same scripts under .claude/hooks/ so there is one owner per guard. Codex requires you to review and trust these interactively before they run, and re-trust after any edit to this file.",
+  "description": "Operator OS lifecycle hooks for Codex. Counterpart of the hooks block in .claude/settings.json; both invoke the same scripts under .claude/hooks/ so there is one owner per guard. Codex requires you to review and trust these interactively before they run, and re-trust after any edit to this file. `command` is the POSIX form. `commandWindows` replaces it on Windows, where Codex runs hooks through Windows PowerShell 5.1, which cannot parse `||` and turns redirected native stderr into error records: `; exit 0` keeps a report hook's output reaching context the way `|| true` does on POSIX.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,7 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/repo-doctor\" 2>&1 || true",
+            "commandWindows": "python3 \"$(git rev-parse --show-toplevel)/scripts/repo-doctor\"; exit 0",
             "statusMessage": "repo-doctor",
             "additionalContextLimit": 5000,
             "timeout": 60
@@ -15,8 +16,17 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/horizon\" --brief 2>&1 || true",
+            "commandWindows": "python3 \"$(git rev-parse --show-toplevel)/scripts/horizon\" --brief; exit 0",
             "statusMessage": "horizon",
             "additionalContextLimit": 3000,
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/loc-budget-ensure\" 2>&1 || true",
+            "commandWindows": "python3 \"$(git rev-parse --show-toplevel)/scripts/loc-budget-ensure\"; exit 0",
+            "statusMessage": "line budget",
+            "additionalContextLimit": 2000,
             "timeout": 60
           }
         ]
@@ -29,6 +39,7 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel)/.claude/hooks/deny-env-access.py\"",
+            "commandWindows": "python3 \"$(git rev-parse --show-toplevel)/.claude/hooks/deny-env-access.py\"",
             "timeout": 10,
             "statusMessage": "env-file guard"
           }
@@ -40,6 +51,7 @@
           {
             "type": "command",
             "command": "python3 \"$(git rev-parse --show-toplevel)/.claude/hooks/deny-destructive-git.py\"",
+            "commandWindows": "python3 \"$(git rev-parse --show-toplevel)/.claude/hooks/deny-destructive-git.py\"",
             "timeout": 10,
             "statusMessage": "destructive-git guard"
           }

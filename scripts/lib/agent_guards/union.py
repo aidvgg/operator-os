@@ -1,14 +1,14 @@
 """Legacy-first union of the old checks (legacy_git, legacy_env) and the bounded
 command parser (git, env): the old check's deny is returned with its own text,
-the parser runs only when it allows, and an expiry or error refuses."""
-import json
-import os
+the parser runs only when it allows, and an expiry or error refuses.
+
+Callers enter through bounded.py (the package's exported functions). Where there
+is an alarm signal the deadline below bounds a call in process; where there is
+none the union runs inside bounded's worker, which its parent kills at the
+deadline."""
 import signal
-import subprocess
-import sys
 import time
-from contextlib import contextmanager
-from pathlib import Path
+from contextlib import contextmanager, nullcontext
 
 from . import env, git, legacy_env, legacy_git
 from .common import GuardDeny, envelope_tool
@@ -70,71 +70,15 @@ def _union(legacy, port, name, failure_reason, legacy_arity=None):
             if legacy_arity is not None:
                 legacy_kwargs.pop("cwd", None)
                 legacy_args = args[:legacy_arity]
-            if not hasattr(signal, "SIGALRM"):
-                return _worker_evaluate(name, args, kwargs)
-            with port_deadline():
-                return _evaluate(legacy, port, name, legacy_args, legacy_kwargs, args, kwargs)
+            with port_deadline() if hasattr(signal, "SIGALRM") else nullcontext():
+                denied = getattr(legacy, name)(*legacy_args, **legacy_kwargs)
+                return denied if denied else getattr(port, name)(*args, **kwargs)
         except EvaluationExpired:
             detail = "too large to check in time; split the command"
         except Exception:
             detail = "internal error"
         return GuardDeny(failure_reason + " [" + detail + ", failing closed]", rule="fail-closed")
     return evaluate
-
-
-def _evaluate(legacy, port, name, legacy_args, legacy_kwargs, args, kwargs):
-    denied = getattr(legacy, name)(*legacy_args, **legacy_kwargs)
-    if denied:
-        return denied
-    return getattr(port, name)(*args, **kwargs)
-
-
-def _worker_evaluate(name, args, kwargs):
-    """Enforce the same wall-clock budget where SIGALRM is unavailable.
-
-    A thread cannot interrupt a stuck parser. The isolated interpreter is killed
-    by subprocess.run on timeout; no user command is ever executed by it.
-    """
-    code = ("import sys; sys.path.append(sys.argv[1]); "
-            "from agent_guards.union import _worker_main; _worker_main()")
-    payload = json.dumps([name, args, kwargs], default=os.fspath)
-    try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-X", "pycache_prefix=" + os.devnull,
-             "-c", code, str(Path(__file__).resolve().parents[1])],
-            input=payload, text=True, encoding="utf-8", capture_output=True,
-            timeout=PORT_TIMEOUT_SECONDS,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-    except subprocess.TimeoutExpired:
-        raise EvaluationExpired()
-    if result.returncode:
-        raise RuntimeError("guard worker failed")
-    decision = json.loads(result.stdout)
-    if decision is None:
-        return None
-    if (not isinstance(decision, dict) or set(decision) != {"reason", "rule"}
-            or not isinstance(decision["reason"], str) or not decision["reason"]
-            or decision["rule"] is not None and not isinstance(decision["rule"], str)):
-        raise ValueError("invalid guard worker decision")
-    return GuardDeny(decision["reason"], rule=decision["rule"])
-
-
-def _worker_main():
-    """Private worker protocol, reached only by the bounded parent process."""
-    name, args, kwargs = json.loads(sys.stdin.read())
-    legacy, port, arity = {
-        "check_git_command": (legacy_git, git, 1),
-        "evaluate_git_envelope": (legacy_git, git, None),
-        "check_env_command": (legacy_env, env, 2),
-        "check_env_tool": (legacy_env, env, None),
-        "evaluate_env_envelope": (legacy_env, env, None),
-    }[name]
-    legacy_kwargs = dict(kwargs)
-    if arity is not None:
-        legacy_kwargs.pop("cwd", None)
-    denied = _evaluate(legacy, port, name, args[:arity] if arity is not None else args,
-                       legacy_kwargs, args, kwargs)
-    print(json.dumps(None if denied is None else {"reason": denied.reason, "rule": denied.rule}))
 
 
 check_git_command = _union(legacy_git, git, "check_git_command", GIT_FAILURE_REASON,

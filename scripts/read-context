@@ -33,8 +33,10 @@ FILE_LIMIT = 4 * 1024 * 1024
 
 def source_bytes(name):
     rel = Path(name)
-    if (not name or len(name.encode()) > 500 or rel.is_absolute() or name.startswith("-")
-            or ".." in rel.parts or str(rel) != name
+    # rel.anchor also catches the Windows drive-relative and root-relative spellings that
+    # is_absolute() does not; either the platform or the forward-slash spelling is canonical.
+    if (not name or len(name.encode()) > 500 or rel.anchor or name.startswith("-")
+            or ".." in rel.parts or name not in {str(rel), rel.as_posix()}
             or any(ord(c) < 32 for c in name)):
         raise ValueError("use a canonical repository-relative path")
     if (rel.suffix.lower() not in {".md", ".txt"}
@@ -45,7 +47,8 @@ def source_bytes(name):
     target = ROOT
     for part in rel.parts:
         target = target / part
-        if target.is_symlink():
+        if target.is_symlink() or (sys.platform == "win32" and target.exists()
+                                   and not target.resolve(strict=True).is_relative_to(ROOT)):
             raise ValueError("symlinks are outside this reader's scope")
     tracked = subprocess.run(["git", "--literal-pathspecs", "-C", str(ROOT), "ls-files", "--error-unmatch", "--", name],
                              capture_output=True)

@@ -88,19 +88,19 @@ def fail_closed(detail):
 try:
     _boot_package(os.path.join(_ROOT, "scripts", "lib", "agent_guards"))
     from agent_guards.common import pretooluse_deny_payload
-    from agent_guards.union import evaluate_git_envelope
+    from agent_guards.bounded import evaluate
 except Exception:
     fail_closed("guard library failed to load")
 
 try:
-    # utf-8-sig: identical to strict UTF-8 except that it drops a leading byte-order mark,
-    # which a Windows PowerShell pipe prepends to stdin.
+    # utf-8-sig with strict errors is strict UTF-8 that also drops ONE leading byte-order
+    # mark, which a Windows PowerShell pipe puts before hook input.
     data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig", errors="strict"))
 except Exception:
     fail_closed("malformed hook input")
 
 try:
-    deny = evaluate_git_envelope(data)
+    deny = evaluate("evaluate_git_envelope", data)
 except Exception:
     fail_closed("internal error")
 if deny:

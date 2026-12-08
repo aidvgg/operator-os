@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Exercise the full doctor and Windows tool discovery through their command lines."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+DOCTOR = ROOT / "scripts" / "repo-doctor"
+
+
+def run_doctor(root):
+    env = os.environ.copy()
+    env.pop("PYTHONUTF8", None)
+    return subprocess.run([sys.executable, "-X", "utf8=0", str(DOCTOR), "--uncached"],
+                          cwd=root, env=env, capture_output=True, timeout=90)
+
+
+class FullScan(unittest.TestCase):
+    def test_clean_checkout_with_non_ascii_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory) / "donn\u00e9es"
+            subprocess.run(["git", "clone", "--local", "--no-hardlinks", "-q",
+                            str(ROOT), str(checkout)], check=True)
+            status = subprocess.check_output(["git", "status", "--porcelain"], cwd=checkout)
+            self.assertEqual(status, b"")
+            result = run_doctor(checkout)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertNotIn(b"HARD", result.stdout)
+            self.assertRegex(result.stdout, rb"repo-doctor: (?:clean|\d+ soft warning\(s\), no hard violations)")
+
+    def test_full_scan_reads_utf8_paste_block(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            name = "outputs/content/draft.md"
+            draft = root / name
+            draft.parent.mkdir(parents=True)
+            draft.write_text("# Draft\n\n```\nleft \u2014 right\n```\n", encoding="utf-8")
+            subprocess.run(["git", "add", "--", name], cwd=root, check=True)
+            result = run_doctor(root)
+            self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+            self.assertIn(b"HARD  emdash-paste: outputs/content/draft.md:4 ", result.stdout)
+
+    def test_clock_counts_only_open_reviews_and_prints_utf8(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / "scripts").mkdir()
+            for name in ("horizon", "clock_grammar.py"):
+                shutil.copyfile(ROOT / "scripts" / name, root / "scripts" / name)
+            (root / "ai").mkdir()
+            overdue = date.today() - timedelta(days=30)
+            (root / "ai/DECISIONS.md").write_text(
+                "| Date | Decision | Review on | Outcome |\n|---|---|---|---|\n"
+                f"| {overdue} | Open \u6771\u4eac | {overdue} | |\n"
+                f"| {overdue} | Completed | {overdue} | \u2705 |\n"
+                f"| {overdue} | Cancelled | {overdue} | \u274c |\n", encoding="utf-8")
+            result = run_doctor(root)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertIn(b"soft  clock-chronic: 1 commitment(s) overdue", result.stdout)
+            self.assertIn("review: Open \u6771\u4eac".encode("utf-8"), result.stdout)
+
+
+@unittest.skipUnless(os.name == "nt", "requires Windows Chrome locations")
+class ChromeDiscovery(unittest.TestCase):
+    def test_generators_select_each_install_location_and_prefer_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Record the executable handed to the OS, without starting a browser.
+            probe = root / "capture.cjs"
+            probe.write_text(
+                "const child = require('child_process');\n"
+                "child.spawn = child.execFileSync = file => {\n"
+                "  require('fs').writeFileSync('selected.txt', file);\n"
+                "  process.exit(0);\n"
+                "};\n", encoding="utf-8")
+            data = root / "input.json"
+            data.write_text(json.dumps({
+                "invoiceNumber": "TEST", "dateIssued": "today", "dueDate": "today", "terms": "Due",
+                "from": {"name": "Sender", "lines": ["Office"], "email": "sender@example.test"},
+                "billTo": {"name": "Client"}, "lineItems": [{"title": "Work", "amount": "1.00"}],
+                "subtotal": "1.00", "total": "1.00", "paymentIntro": "Reference",
+                "paymentTable": [{"label": "Invoice", "value": "TEST"}],
+            }), encoding="utf-8")
+            roots = ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")
+            env = {**os.environ, "TEMP": directory, "TMP": directory}
+            env.update({key: str(root / "absent" / key) for key in roots})
+            env.pop("CHROME_BIN", None)
+            override = root / "custom.exe"
+            override.touch()
+            record = root / "selected.txt"
+            for kind, suffix in (("proposal", "html"), ("invoice", "pdf")):
+                script = ROOT / f"skills/{kind}-creator/scripts/generate-{kind}-html.js"
+                command = ["node", "--require", str(probe), str(script), str(data), f"output.{suffix}"]
+                for key in roots:
+                    with self.subTest(generator=kind, location=key):
+                        folder = root / key
+                        chrome = folder / "Google/Chrome/Application/chrome.exe"
+                        chrome.parent.mkdir(parents=True, exist_ok=True)
+                        chrome.touch()
+                        for choice in (chrome, override):
+                            child_env = {**env, key: str(folder)}
+                            # Windows can restore ProgramFiles from ProgramW6432 at process start.
+                            child_env["PROGRAMW6432"] = child_env["PROGRAMFILES"]
+                            if choice == override:
+                                child_env["CHROME_BIN"] = str(override)
+                            record.unlink(missing_ok=True)
+                            result = subprocess.run(command, cwd=root, env=child_env, capture_output=True)
+                            self.assertEqual(result.returncode, 0, result.stderr)
+                            self.assertEqual(Path(record.read_text(encoding="utf-8")), choice)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

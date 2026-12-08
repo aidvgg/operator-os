@@ -11,8 +11,9 @@ Before you open a pull request:
    `git config core.hooksPath .githooks`.
 2. If you touched a guard (`.claude/hooks/*.py`, the guard library `scripts/lib/agent_guards/`, a
    guard entry point or a hook wiring file), run the full `scripts/test-git-guard` and add a fixture
-   for the shape you changed. A deny expectation never moves to allow. How the guard decides:
-   `docs/guard.md`.
+   for the shape you changed; also run `scripts/test-windows-guards`, which proves the time-budget
+   worker on every platform and the native cases on Windows. A deny expectation never moves to
+   allow. How the guard decides: `docs/guard.md`.
 3. If you touched routing or a `SKILL.md`, run `scripts/sync-agent-adapters --write` and commit the
    regenerated views with the change. Never hand-edit a generated view.
 4. Keep one owner per state fact. A number, path or rule lives in one file; other files point at

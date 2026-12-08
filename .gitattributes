@@ -1,0 +1,2 @@
+# Git runs these hooks through its POSIX shell on every platform, Windows included.
+.githooks/* text eol=lf

@@ -83,8 +83,7 @@ import argparse  # noqa: E402
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 try:
     _boot_package(os.path.join(_ROOT, "scripts", "lib", "agent_guards"))
-    from agent_guards.union import check_env_command, check_env_tool  # noqa: E402
-    from agent_guards.union import check_git_command  # noqa: E402
+    from agent_guards.bounded import evaluate  # noqa: E402
 except Exception as error:
     sys.stderr.write("agent-guard: the guard library failed to load, so the call is refused: %s\n"
                      % " ".join(str(error).split())[:300])
@@ -109,11 +108,12 @@ def cmd_env(args):
         return 2
     cwd = _cwd(args)
     if args.command:
-        return _deny_exit(check_env_command(args.command, project_root=root, cwd=cwd))
+        return _deny_exit(evaluate("check_env_command", args.command, project_root=root, cwd=cwd))
     if args.path:
         # Same target-field scan the Read/Edit PreToolUse path uses.
         return _deny_exit(
-            check_env_tool(
+            evaluate(
+                "check_env_tool",
                 "Read",
                 {"file_path": args.path},
                 project_root=root,
@@ -128,7 +128,7 @@ def cmd_git(args):
     if not args.command:
         sys.stderr.write("agent-guard git: require --command\n")
         return 2
-    return _deny_exit(check_git_command(args.command, cwd=_cwd(args)))
+    return _deny_exit(evaluate("check_git_command", args.command, cwd=_cwd(args)))
 
 
 def main(argv=None):

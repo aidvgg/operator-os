@@ -8,7 +8,7 @@ come from `scripts/sync-agent-adapters`.
 | File | What it does |
 |---|---|
 | `config.toml` | Project-scoped Codex config: sandbox mode, approval policy, subagent defaults. |
-| `hooks.json` | Lifecycle hooks. Invokes the same guard scripts under `.claude/hooks/` that `.claude/settings.json` wires, so each guard has one owner. |
+| `hooks.json` | Lifecycle hooks. Invokes the same guard scripts under `.claude/hooks/` that `.claude/settings.json` wires, so each guard has one owner. Each hook carries a POSIX `command` and a `commandWindows` that Windows PowerShell 5.1 can parse; `scripts/test-windows-guards` keeps the two in step. |
 | `agents/*.toml` | Custom agents ported from `.claude/agents/*.md`. The fresh-context verifiers the skills treat as mandatory. Each `.claude/agents/<name>.md` has a `.codex/agents/<name>.toml`; change them together. |
 
 ## Two gates, and they are independent

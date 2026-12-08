@@ -28,6 +28,8 @@ outputs/research/*/local/
 .DS_Store
 **/.DS_Store
 .claude/settings.local.json
+# The line budget installer's copy of the decision before it changed; the decision itself is committed.
+knowledge/ops/loc-budget.json.bak-loc-budget
 
 # Build artifacts
 __pycache__/

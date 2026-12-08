@@ -39,6 +39,11 @@ import sys
 from datetime import date, timedelta
 from pathlib import Path
 
+TEXT_ENCODING = "utf-8" if sys.platform == "win32" else None
+if __name__ == "__main__" and TEXT_ENCODING:
+    sys.stdout.reconfigure(encoding=TEXT_ENCODING)
+    sys.stderr.reconfigure(encoding=TEXT_ENCODING, errors="backslashreplace")
+
 HORIZON_DAYS = 14
 BACKUP_WARN_DAYS = 21
 # An item overdue this long is chronic: the date was set, passed, and moved nobody.
@@ -125,7 +130,7 @@ def find_root() -> Path:
         if a == "--root" and i + 1 < len(argv):
             return Path(argv[i + 1]).resolve()
     top = subprocess.run(["git", "rev-parse", "--show-toplevel"],
-                         capture_output=True, text=True).stdout.strip()
+                         capture_output=True, text=True, encoding=TEXT_ENCODING).stdout.strip()
     return Path(top).resolve() if top else Path(".").resolve()
 
 
@@ -146,7 +151,7 @@ def scan_files(root: Path):
             if "raw" in p.parts:  # raw/ is quarantined
                 continue
             try:
-                text = p.read_text(errors="ignore")
+                text = p.read_text(encoding=TEXT_ENCODING, errors="ignore")
             except OSError as e:
                 problems.append(f"{p.relative_to(root)} is unreadable ({e.__class__.__name__}), so any Due "
                                 f"line in it is invisible to the clock")
@@ -210,7 +215,7 @@ def scan_decisions(root: Path):
     if not f.is_file():
         return items, gates, unparsed, problems
     try:
-        body = f.read_text(errors="ignore")
+        body = f.read_text(encoding=TEXT_ENCODING, errors="ignore")
     except OSError as e:
         problems.append(f"ai/DECISIONS.md is unreadable ({e.__class__.__name__}), so no "
                         f"decision review can be nagged")
@@ -285,7 +290,7 @@ def backup_line(root: Path, today: date):
     if not marker.exists():
         return "backup: .backup-marker absent - no verified backup recorded yet"
     try:
-        body = marker.read_text(errors="ignore")
+        body = marker.read_text(encoding=TEXT_ENCODING, errors="ignore")
     except OSError:
         return "backup: .backup-marker unreadable - run backup-sensitive"
     parts = body.split()

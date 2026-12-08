@@ -107,11 +107,11 @@ def check_git_command(command):
 def evaluate_git_envelope(data):
     """Evaluate a PreToolUse envelope; return GuardDeny or None.
 
-    Missing/non-dict input or non-string command allows (same as the hook).
-    Patch-shaped tool names are exempt.
+    Objects without a command string and patch-shaped tool calls are allowed.
     """
     if not isinstance(data, dict):
-        return None
+        return GuardDeny("Blocked by the destructive-git guard. Expected a JSON object "
+                         "[malformed hook input, failing closed]", rule="fail-closed")
     tool_name, tool_input = envelope_tool(data)
     if tool_input is None:
         tool_input = {}

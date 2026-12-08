@@ -10,7 +10,7 @@ Usage:
 
 A successful no-argument run is memoized in ~/.cache/operator-os-repo-doctor/ behind a
 fingerprint of the tree, git state, environment, interpreter and host config
-(scripts/doctor_cache.py). Any argument, any fingerprint doubt, or any change bypasses it.
+(scripts/doctor_cache.py), never on Windows. Any argument, any fingerprint doubt, or any change bypasses it.
 
 Exit 1 on any HARD violation, 0 otherwise. Exit 2 = the scan itself broke (a git call
 failed); nothing was verified, so 2 must never be read as "clean". Never rewrites anything.
@@ -31,6 +31,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,19 @@ def _die(msg: str):
     sys.exit(2)
 
 
-_root_r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+# Repository text and Git for Windows paths use UTF-8 regardless of the ANSI code page.
+TEXT_ENCODING = "utf-8" if os.name == "nt" else None
+if __name__ == "__main__" and TEXT_ENCODING:
+    sys.stdout.reconfigure(encoding=TEXT_ENCODING)
+    sys.stderr.reconfigure(encoding=TEXT_ENCODING, errors="backslashreplace")
+
+
+def read_text(path, errors="strict"):
+    return path.read_text(encoding=TEXT_ENCODING, errors=errors)
+
+
+_root_r = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True, encoding=TEXT_ENCODING)
 if _root_r.returncode != 0 or not _root_r.stdout.strip():
     _die(f"`git rev-parse --show-toplevel` exited {_root_r.returncode} "
          f"({_root_r.stderr.strip()[:120]}), not inside a git work tree")
@@ -142,7 +155,7 @@ def _gitignore_rules():
     # hardened must still be judged against the protection rules in force today.
     gi = LIVE_ROOT / ".gitignore"
     if gi.is_file():
-        for line in gi.read_text(errors="ignore").splitlines():
+        for line in read_text(gi, "ignore").splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -410,7 +423,7 @@ def load_tombstones():
     if not p.is_file():
         return []
     rows = []
-    for line in p.read_text(errors="ignore").splitlines():
+    for line in read_text(p, "ignore").splitlines():
         if not line.strip().startswith("|"):
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
@@ -565,7 +578,7 @@ def git(*args, ok=(0,)) -> str:
     corrupt index, a missing object, a locked repo) aborts the scan instead of being
     read as "no files, nothing to check".
     """
-    r = subprocess.run(["git", *args], capture_output=True, text=True, cwd=ROOT)
+    r = subprocess.run(["git", *args], capture_output=True, text=True, encoding=TEXT_ENCODING, cwd=ROOT)
     if r.returncode not in ok:
         _die(f"`git {' '.join(args)}` exited {r.returncode}: {r.stderr.strip()[:200]}")
     return r.stdout
@@ -616,7 +629,7 @@ def adapter_contract_present(subject="subject"):
 
         def subject_text(path):
             candidate = ROOT / path
-            return candidate.read_text(errors="replace") if candidate.is_file() else ""
+            return read_text(candidate, "replace") if candidate.is_file() else ""
     else:
         verified = subprocess.run(
             ["git", "rev-parse", "--verify", f"{subject}^{{tree}}"],
@@ -675,6 +688,7 @@ def adapter_contract_present_in_pending_merge():
         ["git", "rev-parse", "--git-path", "MERGE_HEAD"],
         capture_output=True,
         text=True,
+        encoding=TEXT_ENCODING,
         cwd=ROOT,
     )
     if result.returncode != 0 or not result.stdout.strip():
@@ -686,7 +700,7 @@ def adapter_contract_present_in_pending_merge():
     if not merge_head_path.exists():
         return False
     try:
-        merge_heads = [line.strip() for line in merge_head_path.read_text().splitlines() if line.strip()]
+        merge_heads = [line.strip() for line in read_text(merge_head_path).splitlines() if line.strip()]
     except OSError as exc:
         _die(f"could not read pending merge heads from {merge_head_path}: {exc}")
     if not merge_heads:
@@ -713,12 +727,23 @@ def _safe_adapter_fixture_path(value):
     return value
 
 
+def _worktree_mode(root, path):
+    """Mode bits of a worktree file. Windows cannot represent Unix modes, so there the git
+    index entry is the evidence and a path git does not track reads as a plain file."""
+    if os.name != "nt":
+        return (root / path).stat().st_mode & 0o777
+    rows = subprocess.run(["git", "ls-files", "--stage", "--", path], capture_output=True,
+                          text=True, encoding=TEXT_ENCODING, cwd=root).stdout.split()
+    return 0o755 if rows[:1] == ["100755"] else 0o644
+
+
 def _adapter_subject_mode(path):
     if STAGED:
         result = subprocess.run(
             ["git", "ls-files", "--stage", "--", path],
             capture_output=True,
             text=True,
+            encoding=TEXT_ENCODING,
             cwd=ROOT,
         )
         if result.returncode != 0:
@@ -733,7 +758,7 @@ def _adapter_subject_mode(path):
     candidate = ROOT / path
     if candidate.is_symlink() or not candidate.is_file():
         raise ValueError(f"adapter fixture path is missing or non-regular: {path}")
-    return candidate.stat().st_mode & 0o777
+    return _worktree_mode(ROOT, path)
 
 
 def verify_agent_generator_behavior():
@@ -822,7 +847,7 @@ def load_allows():
     allows, today = [], date.today()
     if not ALLOW_FILE.is_file():
         return allows
-    for n, line in enumerate(ALLOW_FILE.read_text().splitlines(), 1):
+    for n, line in enumerate(read_text(ALLOW_FILE).splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
@@ -988,7 +1013,7 @@ def main() -> int:
     if _agent_installed:
         _broken_allow = ("file-scoped allow entry: agent-adapter-check-broken "
                          + AGENT_SYNC_PATH)
-        if not AGENT_SYNC.is_file() or AGENT_SYNC.is_symlink() or not (AGENT_SYNC.stat().st_mode & 0o111):
+        if not AGENT_SYNC.is_file() or AGENT_SYNC.is_symlink() or not (_worktree_mode(LIVE_ROOT, AGENT_SYNC_PATH) & 0o111):
             if not allowed("agent-adapter-check-broken", AGENT_SYNC_PATH, allows):
                 hard.append("agent-adapter-check-broken: scripts/sync-agent-adapters is missing "
                             "or is not a regular executable file, so generated model surfaces "
@@ -1054,14 +1079,14 @@ def main() -> int:
     def _codex_tracked(path):
         if STAGED:
             _r = subprocess.run(["git", "ls-files", "--", path],
-                                capture_output=True, text=True, cwd=ROOT)
+                                capture_output=True, text=True, encoding=TEXT_ENCODING, cwd=ROOT)
             return _r.returncode == 0 and bool(_r.stdout.strip())
         return (ROOT / path).is_file()
 
     def _codex_listdir(prefix, suffix):
         if STAGED:
             _r = subprocess.run(["git", "ls-files", "-z", "--", prefix],
-                                capture_output=True, text=True, cwd=ROOT)
+                                capture_output=True, text=True, encoding=TEXT_ENCODING, cwd=ROOT)
             _names = [p for p in _r.stdout.split("\0") if p] if _r.returncode == 0 else []
         else:
             _d = ROOT / prefix
@@ -1348,7 +1373,7 @@ def main() -> int:
                 twin = raw_map.get((p.name, p.stat().st_size))
                 if twin and hashlib.md5(p.read_bytes()).hexdigest() == hashlib.md5(twin.read_bytes()).hexdigest() \
                         and not allowed("outputs-raw-dup", f, allows):
-                    hard.append(f"outputs-raw-dup: {f} is byte-identical to {twin.relative_to(LIVE_ROOT)} - keep one")
+                    hard.append(f"outputs-raw-dup: {f} is byte-identical to {twin.relative_to(LIVE_ROOT).as_posix()} - keep one")
 
     # 9. tombstones: retired values must not reappear un-bannered.
     # HARD in curated scopes; soft in outputs/*.md and delivered office payloads, in BOTH
@@ -1564,10 +1589,10 @@ def main() -> int:
             if not d.is_dir():
                 continue
             for p in sorted(d.rglob("*.md")):
-                rel = str(p.relative_to(ROOT))
+                rel = p.relative_to(ROOT).as_posix()
                 if allowed("emdash-paste", rel, allows):
                     continue
-                vdash += emdash_hits(rel, p.read_text(errors="ignore"))
+                vdash += emdash_hits(rel, read_text(p, "ignore"))
         # HARD in full mode too. Staged-only HARD meant one
         # `git commit --no-verify` published a banned-dash paste block permanently: full mode
         # is the only pass that ever re-reads a file already committed, and it was filing the
@@ -1596,7 +1621,7 @@ def main() -> int:
     _TRACE_KEYS = {"line", "origin", "evidence"}
     for _sc in sorted((ROOT / "outputs/proposals").glob("*-data.json")) \
             if (ROOT / "outputs/proposals").is_dir() else []:
-        _rel = str(_sc.relative_to(ROOT))
+        _rel = _sc.relative_to(ROOT).as_posix()
         if allowed("sidecar-trace", _rel, allows):
             continue
         try:
@@ -1648,13 +1673,13 @@ def main() -> int:
     if not STAGED:
         # 5. sandbox paths in skills
         for p in (ROOT / "skills").rglob("SKILL.md"):
-            rel = str(p.relative_to(ROOT))
-            if SANDBOX.search(p.read_text(errors="ignore")) and not allowed("sandbox-paths", rel, allows):
+            rel = p.relative_to(ROOT).as_posix()
+            if SANDBOX.search(read_text(p, "ignore")) and not allowed("sandbox-paths", rel, allows):
                 soft.append(f"sandbox-paths: {rel} still teaches sandbox-only paths (/mnt/…, /home/claude)")
         # 6. live state in outputs READMEs (any depth)
         for p in (ROOT / "outputs").rglob("README.md"):
-            rel = str(p.relative_to(ROOT))
-            if LIVE_STATE.search(p.read_text(errors="ignore")) and not allowed("readme-live-state", rel, allows):
+            rel = p.relative_to(ROOT).as_posix()
+            if LIVE_STATE.search(read_text(p, "ignore")) and not allowed("readme-live-state", rel, allows):
                 soft.append(f"readme-live-state: {rel} carries dated status lines, live truth belongs in knowledge/")
         # 6b. invoice flow hard-depends on the local-only wire file existing. Expected on a
         # fresh clone: the file is gitignored by design, so this line is the setup prompt.
@@ -1677,8 +1702,8 @@ def main() -> int:
         expired_outputs = 0
         for base in ("knowledge", "outputs"):
             for p in (ROOT / base).rglob("*.md"):
-                rel = str(p.relative_to(ROOT))
-                m = stale_re.search(p.read_text(errors="ignore"))
+                rel = p.relative_to(ROOT).as_posix()
+                m = stale_re.search(read_text(p, "ignore"))
                 if not m or allowed("stale-page", rel, allows):
                     continue
                 try:
@@ -1720,14 +1745,14 @@ def main() -> int:
         scan_roots = []
         for sub in ("knowledge", "ai", "skills", "templates", ".agents", ".claude", ".github"):
             scan_roots += [q for q in sorted((ROOT / sub).rglob("*.md"))
-                           if not str(q.relative_to(ROOT)).startswith(".claude/worktrees/")]
+                           if not q.relative_to(ROOT).as_posix().startswith(".claude/worktrees/")]
         scan_roots.extend(ROOT / name for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"))
         dead, seen = [], set()
         for p in scan_roots:
             if not p.is_file():
                 continue
-            src = str(p.relative_to(ROOT))
-            for m in ref_re.finditer(p.read_text(errors="ignore")):
+            src = p.relative_to(ROOT).as_posix()
+            for m in ref_re.finditer(read_text(p, "ignore")):
                 # A backticked span can be a COMMAND INVOCATION rather than a path.
                 # `scripts/backup-sensitive --verify --ask-pass` is how this repo cites a
                 # command to run, and testing the whole span for existence invented a dead
@@ -1810,11 +1835,11 @@ def main() -> int:
             r"(?i)\b(?:not|never|yet|un(?:met|paid|resolved)|missed|late|slipped|overdue)\b")
         blind = []
         for p in (ROOT / "knowledge").rglob("*.md"):
-            rel = str(p.relative_to(ROOT))
+            rel = p.relative_to(ROOT).as_posix()
             if "logbook/days/" in rel or p.name.startswith("extracted-") \
                     or allowed("horizon-blind", rel, allows):
                 continue
-            lines = p.read_text(errors="ignore").splitlines()
+            lines = read_text(p, "ignore").splitlines()
             # The live-Due set has to be EXACTLY what horizon sees, or this safety net
             # reports a commitment as clock-blind that the clock is in fact carrying. A
             # line-start-only match was narrower than horizon's grammar, so a date armed by the
@@ -1862,7 +1887,7 @@ def main() -> int:
         _dec = ROOT / "ai" / "DECISIONS.md"
         if _dec.is_file() and not allowed("decision-undated", "ai/DECISIONS.md", allows):
             _r = _o = None
-            for _n, _ln in enumerate(_dec.read_text(errors="ignore").splitlines(), 1):
+            for _n, _ln in enumerate(read_text(_dec, "ignore").splitlines(), 1):
                 if not _ln.strip().startswith("|"):
                     continue
                 _cells = [c.strip() for c in _ln.strip().strip("|").split("|")]
@@ -1899,7 +1924,7 @@ def main() -> int:
         _stats_p = ROOT / "knowledge/ops/logbook/STATS.md"
         _logbook_p = ROOT / "knowledge/ops/logbook/LOGBOOK.md"
         if _stats_p.is_file() and not allowed("carryover-stale", "knowledge/ops/logbook/STATS.md", allows):
-            _stats_txt = _stats_p.read_text(errors="ignore")
+            _stats_txt = read_text(_stats_p, "ignore")
             _hdr = re.search(r"(?m)^##\s+Carry-over\b[^\n]*?(\d{4}-\d{2}-\d{2})", _stats_txt)
             if not _hdr:
                 soft.append("carryover-stale: BLIND, the '## Carry-over' heading in "
@@ -1924,7 +1949,7 @@ def main() -> int:
                     if _closed and max(_closed) > _hdr_d:
                         _dates_bad.append(f"a Closed {max(_closed).isoformat()} bullet sits in the section")
                     if _logbook_p.is_file():
-                        _cur = re.search(r"(?m)^(\d{4}-\d{2}-\d{2}) \(", _logbook_p.read_text(errors="ignore"))
+                        _cur = re.search(r"(?m)^(\d{4}-\d{2}-\d{2}) \(", read_text(_logbook_p, "ignore"))
                         if _cur:
                             try:
                                 _cur_d = date.fromisoformat(_cur.group(1))
@@ -2118,6 +2143,40 @@ def main() -> int:
         if not hooks_wired:
             soft.append("hooks-unwired: run `git config core.hooksPath .githooks` (one-time per clone)")
 
+        # 8a. guard-python3: the host hook commands (.claude/settings.json, .codex/hooks.json,
+        # .grok/hooks/guards.json) start the agent guards with `python3` alone; only the git
+        # hooks fall back to `python`. On Windows `python3` is often absent or the Microsoft
+        # Store alias, which exits without running anything, and a hook that exits without
+        # JSON fails open on some hosts. Traces to the one-platform hazard in ai/ERRORS.md.
+        # Machine state, so full mode only and never in a history scan. One probe, bounded;
+        # a timeout or any error counts as "could not confirm a real python3".
+        if os.name == "nt" and not HISTORY_SCAN \
+                and not allowed("guard-python3", SETTINGS_JSON, allows):
+            _py3, _py3_ok = shutil.which("python3"), False
+            if _py3:
+                # Output goes to a file, not a pipe: a child the probe leaves running would hold
+                # a pipe open and keep the wait going long after the probe itself was killed.
+                try:
+                    with tempfile.TemporaryFile() as _out:
+                        _probe = subprocess.Popen([_py3, "-c", "import sys; print(sys.hexversion)"],
+                                                  stdin=subprocess.DEVNULL, stdout=_out,
+                                                  stderr=subprocess.DEVNULL)
+                        try:
+                            _code = _probe.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            _probe.kill()
+                            raise
+                        _out.seek(0)
+                        _py3_ok = _code == 0 and int(_out.read().strip()) >= 0x03090000
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass
+            if not _py3_ok:
+                soft.append("guard-python3: the agent guards are started with `python3`, and "
+                            "the doctor could not confirm that `python3` is a real Python 3.9 or "
+                            "newer here (absent, the Microsoft Store alias, too old, or no answer "
+                            "within 5 s). Fix: put a Python 3.9+ `python3` on PATH ahead of the "
+                            "Store alias")
+
         # 8b. A SessionStart hook must not swallow its own findings.
         # repo-doctor writes findings to STDOUT and exits 1 on a HARD tree. The harness adds a
         # SessionStart hook's stdout to session context only when it exits 0, and on a non-zero
@@ -2211,7 +2270,7 @@ def main() -> int:
         _chron = _timeout = None
         try:
             _chron = subprocess.run([sys.executable, str(_hz), "--chronic", "--root", str(ROOT)],
-                                    capture_output=True, text=True, cwd=str(ROOT),
+                                    capture_output=True, text=True, encoding=TEXT_ENCODING, cwd=str(ROOT),
                                     timeout=CLOCK_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             _timeout = True

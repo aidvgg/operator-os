@@ -685,7 +685,7 @@ def check_worktree_family(failures):
         check(failures, copied_hook, "synthetic sibling relative dot-segment glob",
               call("Bash", command="cd %s; ls .claude/../.e*" % sibling), True)
         check(failures, copied_hook, "synthetic sibling absolute dot-segment glob",
-              call("Bash", command="ls %s/.claude/../.e*" % sibling), True)
+              call("Bash", command="ls %s/.claude/../.e*" % shlex.quote(sibling)), True)
         check(failures, copied_hook, "synthetic wildcard parent is ambiguous",
               call("Bash", command="cd %s; ls '*/../notes/*.md'" % sibling), True)
         check(failures, copied_hook, "synthetic safe dot-segment glob",
@@ -3696,25 +3696,25 @@ def check_union_legacy_deadline(failures):
 
 
 def check_union_worker(failures):
-    """Where there is no alarm signal, the union judges in an isolated child process: it keeps
-    both guards' verdicts, a child that never answers is killed at the deadline and denies,
-    and a child that fails or answers malformed denies. The fallback is forced here by
-    hiding the signal module from the union."""
+    """Where there is no alarm signal, every call reaches the union in bounded's isolated
+    worker: it keeps both guards' verdicts, a worker that never answers is killed at the
+    deadline and denies, and a worker that fails or answers malformed denies. The fallback
+    is forced here by hiding the signal module from bounded."""
     import time
     from types import SimpleNamespace
     from unittest import mock
     guard_lib()
-    from agent_guards import union
-    no_alarm = mock.patch.object(union, "signal", SimpleNamespace())
+    from agent_guards import bounded
+    no_alarm = mock.patch.object(bounded, "signal", SimpleNamespace())
     rows = pick((
-        (lambda: union.check_git_command("git status"), False),
-        (lambda: union.check_git_command("git reset --hard"), True),
-        (lambda: union.check_env_command("git status", ROOT), False),
-        (lambda: union.check_env_command("cat .env", ROOT), True),
-        (lambda: union.check_env_tool("Read", {"file_path": ".env.local"}, project_root=ROOT), True),
-        (lambda: union.evaluate_env_envelope(call("Read", file_path="README.md"),
-                                             project_root=ROOT), False),
-        (lambda: union.evaluate_git_envelope(call("Bash", command="git clean -fd")), True)), 2)
+        (lambda: bounded.check_git_command("git status"), False),
+        (lambda: bounded.check_git_command("git reset --hard"), True),
+        (lambda: bounded.check_env_command("git status", ROOT), False),
+        (lambda: bounded.check_env_command("cat .env", ROOT), True),
+        (lambda: bounded.check_env_tool("Read", {"file_path": ".env.local"}, project_root=ROOT), True),
+        (lambda: bounded.evaluate_env_envelope(call("Read", file_path="README.md"),
+                                               project_root=ROOT), False),
+        (lambda: bounded.evaluate_git_envelope(call("Bash", command="git clean -fd")), True)), 2)
     with no_alarm:
         for index, (judge, denied) in enumerate(rows):
             tick()
@@ -3724,12 +3724,12 @@ def check_union_worker(failures):
         package = os.path.join(temp, "agent_guards")
         shutil.copytree(os.path.join(ROOT, "scripts", "lib", "agent_guards"), package,
                         ignore=shutil.ignore_patterns("__pycache__"))
-        with open(os.path.join(package, "union.py"), "a", encoding="utf-8") as handle:
-            handle.write("\ndef _worker_main():\n    time.sleep(10)\n")
+        with open(os.path.join(package, "bounded.py"), "a", encoding="utf-8") as handle:
+            handle.write("\ndef _worker_main():\n    import time\n    time.sleep(10)\n")
         started = time.monotonic()
-        with no_alarm, mock.patch.object(union, "__file__", os.path.join(package, "union.py")), \
-                mock.patch.object(union, "PORT_TIMEOUT_SECONDS", 0.5):
-            denied = union.check_git_command("git status")
+        with no_alarm, mock.patch.object(bounded, "__file__", os.path.join(package, "bounded.py")), \
+                mock.patch.object(bounded, "WORKER_TIMEOUT_SECONDS", 0.5):
+            denied = bounded.check_git_command("git status")
         took = time.monotonic() - started
         tick()
         if (getattr(denied, "rule", None) != "fail-closed"
@@ -3737,12 +3737,12 @@ def check_union_worker(failures):
             failures.append("union worker: a stuck child should be killed and deny, got %r after "
                             "%.1fs" % (getattr(denied, "reason", denied), took))
     for code, output in pick(((1, ""), (0, "{}"), (0, "false"), (0, "not json")), 2):
-        with no_alarm, mock.patch.object(union.subprocess, "run", return_value=SimpleNamespace(
+        with no_alarm, mock.patch.object(bounded.subprocess, "run", return_value=SimpleNamespace(
                 returncode=code, stdout=output)):
-            denied = union.check_git_command("git status")
+            denied = bounded.check_git_command("git status")
         tick()
-        if getattr(denied, "rule", None) != "fail-closed" or "internal error" not in denied.reason:
-            failures.append("union worker: exit %d answering %r should deny as an internal error, "
+        if getattr(denied, "rule", None) != "fail-closed" or "guard worker failed" not in denied.reason:
+            failures.append("union worker: exit %d answering %r should deny as a failed worker, "
                             "got %r" % (code, output, getattr(denied, "reason", denied)))
 
 
