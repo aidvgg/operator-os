@@ -50,7 +50,7 @@ import shlex
 import stat
 import time
 
-from .common import GuardDeny, envelope_tool, pretooluse_deny_payload, shell_words, normalize_shell_quotes, code_sink_texts
+from .common import GuardDeny, envelope_tool, pretooluse_deny_payload, shell_words, normalize_shell_quotes, code_sink_texts, RESOLVED
 
 TAIL = (" Denied mechanically by .claude/hooks/deny-destructive-git.py, trace "
         "ai/ERRORS.md. Targeting a throwaway clone? Re-clone it instead. "
@@ -1246,12 +1246,27 @@ def file_key(word, where):
     if path.startswith("/dev/"):
         return None
     if os.name == "nt" and where:  # resolved as change_dir resolves a folder, drive and all
-        return os.path.normpath(os.path.join(where, path)).replace(os.sep, "/")
+        return same_file(os.path.join(where, path))  # a Git Bash drive: windows_readings
     if path.startswith("/"):
         return posixpath.normpath(path)
     if where:
         return posixpath.normpath(posixpath.join(where, path))
     return "?/" + posixpath.normpath(path)
+
+
+def same_file(path):
+    """On Windows, one spelling for every spelling of a file: its folder's 8.3 names
+    expanded and links followed where it exists, a short-looking name resolved too,
+    letter case folded. Each folder is resolved once per check (RESOLVED)."""
+    folder, name = os.path.split(os.path.normpath(path))
+    if "~" in name:
+        folder, name = os.path.join(folder, name), ""
+    if folder not in RESOLVED:
+        try:
+            RESOLVED[folder] = os.path.normcase(os.path.realpath(folder))
+        except (OSError, ValueError):
+            RESOLVED[folder] = os.path.normcase(folder)
+    return os.path.join(RESOLVED[folder], os.path.normcase(name)) if name else RESOLVED[folder]
 
 
 def subcommand_at(args, start):
@@ -2145,21 +2160,30 @@ GIT_BASH_PREFIX = re.compile(r"(?:^|(?<=[\s;&|()<>='\"]))/(?:cygdrive/)?([A-Za-z
 HOME_WORD = re.compile(r"(?:^|(?<=[\s;&|()<>=]))~(?=[/\s;&|()<>]|$)")
 
 
+def git_bash_drives(text):
+    """text with each Git Bash drive that starts a word, quoted or not, read as a drive."""
+    return GIT_BASH_PREFIX.sub(lambda found: found.group(1).upper() + ":/", text)
+
+
 def windows_readings(command):
     """On Windows, the command read again as that system reads it: each Windows
     path word quoted; each Git Bash drive that starts a word, quoted, escaped or
     not, as a drive; and `~` from HOME, as Git Bash reads it, where that is not
-    the user profile Python reads it from. A reading that changes nothing or
-    cannot be parsed is dropped. Each is judged after the command itself, so
-    they only add denials."""
+    the user profile Python reads it from; then all of them together, `~` first.
+    A reading that changes nothing or cannot be parsed is dropped. Each is judged
+    after the command itself, so they only add denials."""
     if os.name != "nt":
         return []
     home = os.environ.get("HOME")
-    readings = [WINDOWS_PATH_WORD.sub(
-        lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", command),
-        GIT_BASH_PREFIX.sub(lambda found: found.group(1).upper() + ":/", command)]
+    steps = [lambda text: WINDOWS_PATH_WORD.sub(
+        lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", text),
+        git_bash_drives]
     if home and os.path.normcase(home) != os.path.normcase(os.path.expanduser("~")):
-        readings.append(HOME_WORD.sub(lambda _found: shlex.quote(home), command))
+        steps.append(lambda text: HOME_WORD.sub(lambda _found: shlex.quote(home), text))
+    readings, together = [step(command) for step in steps], command
+    for step in reversed(steps):
+        together = step(together)
+    readings.append(together)
     kept = []
     for reading in readings:
         if reading == command or reading in kept:
@@ -2182,13 +2206,18 @@ def check_git_command(command, cwd=None):
     if not isinstance(command, str):
         return None
     _BUDGET["deadline"] = time.monotonic() + TIME_BUDGET_SECONDS
+    RESOLVED.clear()
     try:
         where = cwd if cwd else current_dir()
         for text in [command] + windows_readings(command):
             # A patch file is judged against the files a working diff went to once
             # every text in the command is read (see rule_apply).
             scan = Scan()
-            for candidate in code_sink_texts(text, where)[0]:
+            try:  # analyze reads text it cannot split bluntly; the sinks need the words
+                sinks = code_sink_texts(text, where)[0]
+            except ValueError:
+                return fail_closed("command could not be parsed")
+            for candidate in sinks:
                 hit = analyze(candidate, where, 0, scan=scan)
                 if hit:
                     return hit

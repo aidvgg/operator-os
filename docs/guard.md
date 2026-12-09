@@ -250,12 +250,6 @@ time can pass on any platform, and on every platform a wildcard attached to a re
 inside a quoted command string can stay part of one word, so the guard can miss the file the shell
 selects for a redirected input.
 
-**On Windows, some spellings are not read yet.** Each of these can pass where the plain spelling
-of the same command is refused:
-
-- A file written under one spelling or letter case and used under another: `printf 'git checkout file.txt' > s.sh && bash S.SH`.
-- A glob through a junction: `cat junction/.[e]nv*`.
-
 **It reads shell syntax only.** PowerShell and cmd syntax is not parsed. PowerShell and cmd path
 forms, including extended-length paths and administrative shares, can pass. Git Bash mount points
 other than drive letters, and wildcard matches against 8.3 names, are outside its coverage. The

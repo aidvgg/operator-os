@@ -1822,6 +1822,25 @@ def check_git_failclosed(failures):
         failures.append("git fail-closed: an internal error should deny as fail-closed, got %r"
                         % (getattr(result, "reason", result),))
 
+    # A command that ends in an unquoted backslash cannot be split into words: refused, and
+    # the reason says so. One that only escapes a space parses and stays open.
+    for command, parsed in (("dir C:\\temp\\", False), ("echo hi \\", False),
+                            ("ls C:\\temp\\ && git status", True)):
+        hook_verdict, hook_why = hook_reason(GIT_HOOK, {"tool_input": {"command": command}})
+        lib = git_guard.check_git_command(command)
+        for label, verdict, reason in (
+                ("the hook", hook_verdict, hook_why),
+                ("the library", "deny" if lib else "allow", getattr(lib, "reason", ""))):
+            tick()
+            if parsed and verdict != "allow":
+                failures.append("git fail-closed: %r parses and should ALLOW in %s, got %s %r"
+                                % (command, label, verdict, reason[:120]))
+            elif not parsed and (verdict != "deny" or GIT_FAILCLOSED_MARK not in reason
+                                 or "could not be parsed" not in reason
+                                 or "internal error" in reason):
+                failures.append("git fail-closed: %r should deny as a command that could not be "
+                                "parsed in %s, got %s %r" % (command, label, verdict, reason[-120:]))
+
     budget = getattr(git_guard, "TIME_BUDGET_SECONDS", None)
     tick()
     if budget is None:
@@ -4626,6 +4645,28 @@ def check_windows_path_spellings(failures):
             shutil.rmtree(os.path.join(USER_HOME, "spell-repo"), ignore_errors=True)
 
 
+FILE_KEY_ROWS = (
+    "git diff > /{d}/zz/p.diff && git apply -R {D}:/{d}/zz/p.diff",
+    "printf 'git checkout notes.md' > /{d}/zz/s.sh && bash {D}:/{d}/zz/s.sh",
+    "git diff > /cygdrive/{d}/zz/p.diff && git apply -R {D}:/cygdrive/{d}/zz/p.diff",
+)
+
+
+def check_windows_file_keys(failures):
+    """A file named by a word that starts like a Git Bash drive (/c/zz/p.diff) and by the
+    folder a native shell reads it as (C:/c/zz/p.diff, the working folder on C:) is one file
+    to the git check on Windows, as the command is written; elsewhere the two words name two
+    files and are allowed. One assertion a row."""
+    with tempfile.TemporaryDirectory(prefix="guard-file-keys-") as temp:
+        with open(os.path.join(temp, "notes.md"), "w", encoding="utf-8") as handle:
+            handle.write("notes\n")
+        drive = os.path.splitdrive(temp)[0][:1] or "c"
+        for row in FILE_KEY_ROWS:
+            command = row.format(d=drive.lower(), D=drive.upper())
+            check(failures, GIT_HOOK, "file key: " + command,
+                  from_cwd(call("Bash", command=command), temp), os.name == "nt")
+
+
 def check_wiring(failures):
     """Each hook is executable and referenced from each host's PreToolUse entry with the
     host-specific matcher contract."""
@@ -4834,7 +4875,7 @@ FAMILIES = (
     check_union_budget, check_union_failures, check_union_positional_cwd, check_union_inputs,
     check_slow_payloads, check_union_legacy_deadline, check_union_worker,
     check_union_rule_faults, check_union_limits,
-    check_windows_path_spellings,
+    check_windows_path_spellings, check_windows_file_keys,
     check_star_outside, check_symlink_loop, check_checkout_paths, check_git_failclosed,
     check_git_reasons, check_env_budget, check_budget_under_timeout, check_shell_words,
     check_timing, check_config_bool_against_git, check_pathspecs_against_git,
