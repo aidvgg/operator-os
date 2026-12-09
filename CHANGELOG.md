@@ -39,6 +39,26 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   folder is the null device by its absolute name, so bytecode in a folder named `nul` beside the
   caller, or in the package's `__pycache__`, is not read.
 - In `.claude/settings.json` the git guard also covers the Monitor tool.
+- In `.claude/settings.json` the git guard also covers the PowerShell tool. Its command is judged
+  by the same shell reading as any command; PowerShell syntax is still not parsed.
+- The guard package's `__init__.py`, which every entry point and the worker load by its path,
+  loads each of the package's modules from that module's own `.py` file and from nothing else. A
+  folder named like a guard module, a compiled-only file or a file with an extension-module
+  suffix, planted in the package folder, is no longer loaded in its place; a module whose source
+  file is missing fails to load, and every entry point refuses. A party who can edit tracked
+  source, or who controls the hook process's environment or Python path, can still defeat the
+  guard.
+- On Windows the git check judges more readings of a command, each after the command as written:
+  every Git Bash drive that starts a word read as a drive, whether the word is quoted, escaped or
+  bare; `~` read from `HOME` where that is not the user profile; and all readings together. An
+  absolute pathspec that names the working folder by its 8.3 name, with a trailing dot or space or
+  with the `\\.\` prefix is a sweep, and so is a bare drive where the folder is not known. A file
+  the command writes and then reads or runs (a working diff applied in reverse, a pathspec file, a
+  script) is the same file under another spelling: 8.3 names expanded where the folder exists,
+  letter case folded, a Git
+  Bash drive read as a drive, in the env check's script reading too.
+- On Windows the env check follows a junction as it follows a symbolic link, so a glob through a
+  junction that reaches a protected file is refused.
 
 ### Changed
 
@@ -53,12 +73,23 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   suite and then `scripts/test-windows-guards` when a change touches the guard library, the hooks,
   the entry points, the wiring files or either suite. A family or case that needs a capability the
   system lacks (an alarm signal, named pipes, a git that opens `/dev/stdin`, the right to create
-  symbolic links) is skipped, and the suite prints how many it skipped and why. The suite prints
-  the number of assertions it ran, and the docs no longer restate it.
+  symbolic links) is skipped, and the suite prints how many it skipped and why. A skip on a system
+  that lacks none of these fails the run, and both Windows jobs fail on a skipped link family. The
+  suite prints the number of assertions it ran, and the docs no longer restate it.
 - `scripts/test-windows-guards` expects the git hook to refuse an empty object `{}`, where 2.4.0
   allowed it.
 - `.codex/hooks.json` and `.grok/hooks/guards.json` are unchanged, so Codex hook trust needs no
   re-arm.
+
+### Fixed
+
+- A command the git check cannot split into words, for example one that ends in an unquoted
+  backslash, is refused with the reason "command could not be parsed" instead of "internal error".
+  The verdict was a refusal before and stays one.
+- `scripts/agent-guard` started from a working folder that no longer exists prints one line saying
+  the call is refused and why, and exits 1, instead of a traceback.
+- `docs/guard.md` states what `agent-guard --root` answers for a checkout and for a folder without
+  Git metadata, and the measured run times of the guard suites.
 
 ## [2.4.0] - 2026-12-08
 

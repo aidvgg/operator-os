@@ -15,8 +15,8 @@ surface is therefore what an AI coding agent can do inside it, and what can leak
   closed. The wrapper scripts load keys in their own process; agents call the scripts.
 - `.claude/hooks/deny-destructive-git.py` denies no-verify commits and pushes, sweep staging, hard
   resets, forced cleans, worktree-discarding checkout, restore and switch forms, branch
-  force-deletes and forced or deleting pushes from agent tool calls, Claude Code's Monitor tool
-  included.
+  force-deletes and forced or deleting pushes from agent tool calls, Claude Code's Monitor and
+  PowerShell tools included. A PowerShell command is read as shell text; its syntax is not parsed.
 - Both hooks share one library, `scripts/lib/agent_guards/`. Its earlier text checks decide first
   and keep their refusal texts; a command parser then reads the command as a shell would and can
   only add refusals, so the same command written another way is still caught. One 7-second
@@ -24,7 +24,9 @@ surface is therefore what an AI coding agent can do inside it, and what can leak
   checks allow, a passed deadline, an internal error, a malformed envelope or invalid hook input
   refuses, and a guard that cannot load refuses every guarded call. Its entry points ignore
   modules planted beside them and keep bytecode in a private cache; on Windows they and the worker
-  read and write none. Details: `docs/guard.md`.
+  read and write none. The package loads each of its modules from that module's own source file,
+  so a folder, a compiled-only file or an extension module planted in the package folder is not
+  loaded, and a module without its source refuses every call. Details: `docs/guard.md`.
 - The pre-push hook resolves what the remote holds with `git ls-remote`, scans every transferred
   commit in a throwaway worktree, and blocks on the first offending sha; a range it cannot fully
   scan is blocked, not sampled.
@@ -49,7 +51,8 @@ surface is therefore what an AI coding agent can do inside it, and what can leak
   guard suites run there in CI. The guard reads shell syntax only: PowerShell and cmd syntax and
   path forms can pass. Codex and Grok Build running the hooks on Windows is not verified. The
   limits are in `docs/guard.md`, Limits.
-- A party that controls the hook process's environment or Python path can defeat the guards.
+- A party who can edit the guards' tracked source, or who controls the hook process's environment
+  or Python path, can defeat the guards.
 - On Codex, hook trust is separate from project trust and is granted interactively per content
   hash. Until you arm it, Codex runs this repo with neither guard and prints no warning.
 - Nothing here protects a machine that is already compromised, a leaked git remote credential, or
