@@ -285,7 +285,10 @@ def real_path(path):
             try:
                 info = os.lstat(candidate)
                 junction = os.name == "nt" and getattr(info, "st_reparse_tag", 0) == JUNCTION
-                target = os.readlink(candidate) if stat.S_ISLNK(info.st_mode) or junction else None
+                target = os.readlink(candidate) if stat.S_ISLNK(info.st_mode) else None
+                if junction:  # to the drive path the system resolves it to, else the folder it is
+                    target = os.path.realpath(candidate)  # a volume GUID target has no drive
+                    target = target if re.match(r"[A-Za-z]:\\", target) else None
             except (OSError, ValueError):
                 result = None
                 break

@@ -48,17 +48,21 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
   file is missing fails to load, and every entry point refuses. A party who can edit tracked
   source, or who controls the hook process's environment or Python path, can still defeat the
   guard.
-- On Windows the git check judges more readings of a command, each after the command as written:
-  every Git Bash drive that starts a word read as a drive, whether the word is quoted, escaped or
-  bare; `~` read from `HOME` where that is not the user profile; and all readings together. An
-  absolute pathspec that names the working folder by its 8.3 name, with a trailing dot or space or
-  with the `\\.\` prefix is a sweep, and so is a bare drive where the folder is not known. A file
+- On Windows the git check judges more readings of a command, each after the command as written,
+  and of each script it hands to a shell: every word whose value, as the shell reads it, starts
+  with a Git Bash drive read as a drive, however the word or its prefix is quoted or escaped
+  (`/\c/x`, `'/'c/x`, `/"c"/x`); `~` read from `HOME` where that is not the user profile; and all
+  readings together. An absolute pathspec that names the working folder by its 8.3 name, with a
+  trailing dot or space or with the `\\.\` prefix is a sweep, and so is a bare drive where the
+  folder is not known; a pathspec on a network share is not looked up for that. A file
   the command writes and then reads or runs (a working diff applied in reverse, a pathspec file, a
   script) is the same file under another spelling: 8.3 names expanded where the folder exists,
   letter case folded, a Git
   Bash drive read as a drive, in the env check's script reading too.
-- On Windows the env check follows a junction as it follows a symbolic link, so a glob through a
-  junction that reaches a protected file is refused.
+- On Windows the env check follows a junction to the drive path the system resolves it to, a
+  junction onto a volume GUID path (as a volume mounted on a folder has) included, and walks one
+  it cannot resolve to a drive as the folder it is, so a glob or a link through a junction that
+  reaches a protected file is refused.
 
 ### Changed
 

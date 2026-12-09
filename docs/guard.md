@@ -64,21 +64,28 @@ Each guarded call goes through these steps, in order.
    only add refusals; it never turns a refusal of the earlier checks into an allow. On Windows the
    git check judges further readings of the command after the command as written: one with each
    Windows path word quoted as that system reads it (a drive path with backslashes, and Git Bash's
-   `/c/...` spelling as a drive path); one with every Git Bash drive that starts a word read as a
-   drive, whether the word is quoted, escaped or bare; one with `~` read from `HOME`, as Git Bash
-   reads it, where that is not the user profile; and one with all of these together. A reading
-   that cannot be parsed is dropped and the others stand. It resolves rooted and drive pathspecs
-   from the working folder, drive and all. When it checks an absolute pathspec for a sweep it also
-   compares the pattern and the working folder after the system resolves both, where the path
-   exists, so the folder's 8.3 name, a trailing dot or space and the `\\.\` prefix name the same
-   folder; it reads `~` there both from `HOME` and from the user profile; and a bare drive (`C:`)
+   `/c/...` spelling as a drive path); one with every word whose value, as the shell reads it,
+   starts with a Git Bash drive read as that drive, however the word or its prefix is quoted or
+   escaped (`"/c/x"`, `/\c/x`, `'/'c/x`, `/"c"/x`), and every Git Bash drive that starts a word
+   inside quotes; one with `~` read from `HOME`, as Git Bash reads it, where that is not the user
+   profile; and one with all of these together. A script the command hands to a shell is read
+   the same ways. A reading that cannot be parsed is dropped and the others stand. It resolves
+   rooted and drive pathspecs from the working folder, drive and all. When it checks an absolute
+   pathspec on a drive, rooted or behind the `\\.\` or `\\?\` prefix for a sweep it also compares
+   the pattern and the working folder after the system resolves both, where the path exists, so
+   the folder's 8.3 name, a trailing dot or space and the `\\.\` prefix name the same folder; a
+   pathspec on a network share is not looked up there; it reads `~` there both from `HOME` and
+   from the user profile; and a bare drive (`C:`)
    means the current folder on that drive, a sweep whether that folder is known or not. A file the
    command writes and then reads or runs (a working diff applied in reverse, a pathspec file, a
    script) is the same file under another spelling: 8.3 names are expanded where the folder
    exists, letter case is folded, and a Git Bash drive is read as a drive. The env check matches a
-   script file the same way, and follows symbolic links, and junctions as links, by drive and with
-   8.3 short names expanded, so a read of a protected file named through a link or a junction, a
-   glob through one included, is refused on Windows as on Linux. These readings only add refusals.
+   script file the same way, Git Bash drives with a quoted or escaped prefix included, and
+   follows symbolic links by drive and with 8.3 short names expanded, and each junction to the
+   drive path the system resolves it to (a junction onto a volume GUID path, as a volume mounted
+   on a folder has, included; one the system cannot resolve to a drive is walked as the folder it
+   is), so a read of a protected file named through a link or a junction, a glob through one
+   included, is refused on Windows as on Linux. These readings only add refusals.
    What they do not read is listed under Limits.
 5. **One deadline covers both halves.** Seven seconds, inside the 10-second hook timeout every host
    is wired with.
@@ -284,7 +291,10 @@ selects for a redirected input.
 
 **It reads shell syntax only.** PowerShell and cmd syntax is not parsed. PowerShell and cmd path
 forms, including extended-length paths and administrative shares, can pass. Git Bash mount points
-other than drive letters, and wildcard matches against 8.3 names, are outside its coverage. The
+other than drive letters, and wildcard matches against 8.3 names, are outside its coverage. On
+Windows these also pass: a folder named after `-C` with a trailing space or trailing dots, a file
+the command writes and then uses, named one of the times with a trailing dot, a Git Bash drive whose prefix is quoted or escaped after `=` (an option
+value or an assignment), and `~` read from `HOME` in a script file the env check follows. The
 earlier env check judges a relative name in a shell command from the repository root, even when
 the tool's working folder is elsewhere; only the parser judges it from that folder. The command
 of Claude Code's PowerShell tool is read as shell text like any other, so its PowerShell syntax is

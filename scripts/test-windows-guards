@@ -886,6 +886,21 @@ class WindowsFolderSpellingTest(unittest.TestCase):
             if short == repo:
                 self.skipTest("this volume does not generate 8.3 short names")
 
+    def test_pathspec_on_a_network_share_is_not_looked_up(self):
+        """A pathspec naming a share is judged as before, without asking the network for its
+        host: well under a second in process, where a lookup takes seconds."""
+        import agent_guards.git as parser_git
+        host = "gs%d%%d" % (time.time_ns() % 1000000)  # a short name, never cached
+        with tempfile.TemporaryDirectory(prefix="guard-share-") as temp:
+            for command in ("git add //%s/share/x" % (host % 1), "git rm //%s/share/x" % (host % 2),
+                            "git add '\\\\%s\\share\\x'" % (host % 3)):
+                with self.subTest(command=command):
+                    started = time.monotonic()
+                    parser_git.check_git_command(command, cwd=temp)
+                    self.assertLess(time.monotonic() - started, 0.5)
+                    got, why = self.git_hook(command, temp)
+                    self.assertEqual("allow", got, why)
+
     def test_tilde_is_read_from_the_profile_and_from_home(self):
         with tempfile.TemporaryDirectory(prefix="guard-tilde-") as temp:
             profile, home = os.path.join(temp, "profile"), os.path.join(temp, "home")
@@ -906,6 +921,15 @@ class WindowsFolderSpellingTest(unittest.TestCase):
 def git_bash(path):
     """How Git Bash spells a Windows path: C:\\x\\y is /c/x/y."""
     return "/" + path[0].lower() + path[2:].replace("\\", "/")
+
+
+def volume_junction(junction, folder):
+    """mklink /J from junction to folder named by its volume GUID path (\\\\?\\Volume{...}\\)."""
+    volume = subprocess.run(["mountvol", folder[:3], "/L"], capture_output=True, text=True,
+                            timeout=60).stdout.strip()
+    return subprocess.run(["cmd", "/c", "mklink", "/J", junction,
+                           volume.rstrip("\\") + "\\" + folder[3:]],
+                          capture_output=True, text=True, timeout=60)
 
 
 def write_notes(folder):
@@ -993,6 +1017,11 @@ class WindowsFileIdentityTest(unittest.TestCase):
                      (sink + '"%s/s.sh" && bash s.sh' % git_bash(work), work, "deny"),
                      (sink + '"%s/S.SH" && bash s.sh' % git_bash(work), work, "deny"),
                      ("printf 'cat notes.md' > s.sh && bash S.SH", work, "allow")]
+            escaped = git_bash(work).replace(" ", "\\ ")  # the prefix escaped or quoted
+            cases += [(sink + "/\\%s/s.sh && bash s.sh" % escaped[1:], work, "deny"),
+                      (sink + "'/'%s/s.sh && bash s.sh" % escaped[1:], work, "deny"),
+                      ("printf 'cat notes.md' > /\\%s/s.sh && bash s.sh" % escaped[1:], work,
+                       "allow")]
             short = short_path(work)
             if short != work:
                 cases += [(sink + "%s/s.sh && bash s.sh" % git_bash(short), short, "deny"),
@@ -1024,6 +1053,33 @@ class WindowsFileIdentityTest(unittest.TestCase):
                     ("ls vault", work, "allow"),
                     ("cat vault/*.md", work, "allow"),
                 ])
+            finally:
+                subprocess.run(["cmd", "/c", "rmdir", junction], capture_output=True, timeout=60)
+
+    def test_glob_through_a_volume_junction_is_refused(self):
+        """A junction whose target is a volume GUID path, as a volume mounted on a folder has,
+        is followed to the drive path the system gives it, so a glob through it is judged."""
+        with tempfile.TemporaryDirectory(prefix="guard-volume-junction-") as temp:
+            clone = guard_copy(os.path.realpath(temp))
+            with open(os.path.join(clone, ".env.local"), "w", encoding="ascii") as handle:
+                handle.write("DUMMY_FIXTURE=1\n")
+            work = os.path.join(temp, "work")
+            write_notes(work)
+            junction = os.path.join(work, "volume")
+            made = volume_junction(junction, clone)
+            try:
+                self.assertEqual(0, made.returncode, made.stdout + made.stderr)
+                self.verdicts(os.path.join(clone, ".claude", "hooks", "deny-env-access.py"), [
+                    ("cat volume/.[e]nv*", work, "deny"),
+                    ("head -5 volume/.?nv.local", work, "deny"),
+                    ({"pattern": "KEY", "path": work, "glob": "volume/.[e]nv*"}, work, "deny"),
+                    ("ls volume", work, "allow"),
+                ])
+                import agent_guards.env as parser_env
+                parser_env.start_budget()
+                below = os.path.join(junction, "scripts")
+                self.assertEqual(os.path.normcase(os.path.realpath(below)),
+                                 os.path.normcase(parser_env.real_path(below) or ""))
             finally:
                 subprocess.run(["cmd", "/c", "rmdir", junction], capture_output=True, timeout=60)
 
@@ -1143,12 +1199,30 @@ class LinkTest(unittest.TestCase):
                 (linked_hooks, "deny-destructive-git.py", "Bash", {"command": "git status"}, work,
                  "allow"),
             )
-            for folder, hook, tool, tool_input, cwd, verdict in cases:
-                with self.subTest(hook=os.path.join(folder, hook), tool_input=tool_input):
-                    got, why = run_hook(os.path.join(folder, hook), json.dumps(
-                        {"tool_name": tool, "cwd": cwd, "tool_input": tool_input}))
-                    self.assertEqual(verdict, got, why)
-                    self.assertNotIn("failing closed", why)
+            volume = os.path.join(temp, "volume")
+            try:
+                if WINDOWS:  # a link read below a junction onto the volume GUID path of its folder
+                    made = volume_junction(volume, os.path.realpath(work))
+                    self.assertEqual(0, made.returncode, made.stdout + made.stderr)
+                    cases += (
+                        (hooks, "deny-env-access.py", "Bash", {"command": "cat volume/leak"},
+                         temp, "deny"),
+                        (hooks, "deny-env-access.py", "Read",
+                         {"file_path": os.path.join(volume, "leak")}, temp, "deny"),
+                        (hooks, "deny-env-access.py", "Bash", {"command": "cat leak"}, volume,
+                         "deny"),
+                        (hooks, "deny-env-access.py", "Bash", {"command": "cat notes-link"},
+                         volume, "allow"),
+                    )
+                for folder, hook, tool, tool_input, cwd, verdict in cases:
+                    with self.subTest(hook=os.path.join(folder, hook), tool_input=tool_input):
+                        got, why = run_hook(os.path.join(folder, hook), json.dumps(
+                            {"tool_name": tool, "cwd": cwd, "tool_input": tool_input}))
+                        self.assertEqual(verdict, got, why)
+                        self.assertNotIn("failing closed", why)
+            finally:
+                if os.path.lexists(volume):
+                    subprocess.run(["cmd", "/c", "rmdir", volume], capture_output=True, timeout=60)
 
 
 if __name__ == "__main__":

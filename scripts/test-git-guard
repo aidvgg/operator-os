@@ -1841,6 +1841,20 @@ def check_git_failclosed(failures):
                 failures.append("git fail-closed: %r should deny as a command that could not be "
                                 "parsed in %s, got %s %r" % (command, label, verdict, reason[-120:]))
 
+    # `~` before a name no user lookup can take (a NUL, a lone surrogate) fails the lookup of
+    # written files on POSIX, written or not, and that refuses as an internal error, never as
+    # a command that could not be parsed; Windows looks no user up and allows these.
+    for command, hooks in (("echo ~a\x00b", (GIT_HOOK, ENV_HOOK)), ("echo ~\ud800x", (GIT_HOOK, ENV_HOOK)),
+                           ("echo x > f; cat ~\ud800x", (GIT_HOOK,))):
+        for hook in hooks:
+            verdict, reason = hook_reason(hook, {"tool_input": {"command": command}})
+            mark = "[internal error]" if hook == GIT_HOOK else "[internal error, failing closed]"
+            tick()
+            if (verdict, mark in reason) != (("allow", False) if os.name == "nt" else ("deny", True)):
+                failures.append("git fail-closed: %r in %s should %s, got %s %r" % (
+                    command, os.path.basename(hook), "ALLOW" if os.name == "nt" else
+                    "deny as an internal error", verdict, reason[-120:]))
+
     budget = getattr(git_guard, "TIME_BUDGET_SECONDS", None)
     tick()
     if budget is None:
@@ -4604,6 +4618,13 @@ def path_spelling_cases(temp):
         spellings += [("double-quoted %s" % path[:3], '"%s"' % path),
                       ("single-quoted %s" % path[:3], "'%s'" % path),
                       ("escaped %s" % path[:3], path.replace(" ", "\\ "))]
+    # The prefix itself quoted or escaped: the shell reads each as the same path.
+    word = bash[0].replace(" ", "\\ ")
+    spellings += [(name, spelled % (word[1], word[2:])) for name, spelled in (
+        ("escaped letter", "/\\%s%s"), ("escaped first slash", "\\/%s%s"),
+        ("escaped second slash", "/%s\\%s"), ("quoted letter", '/"%s"%s'),
+        ("double-quoted first slash", '"/"%s%s'), ("single-quoted first slash", "'/'%s%s"),
+        ("empty quotes in the prefix", '/""%s%s'))]
     cases = []
     for name, word in spellings:
         cases += [("-C %s" % name, from_cwd(call("Bash", command="git -C %s checkout notes.md"
@@ -4614,7 +4635,8 @@ def path_spelling_cases(temp):
                    from_cwd(call("Bash", command=command % word), repo))
                   for command in ("git add %s", "git rm -r %s", "git rm -r --cached %s",
                                   "git commit -m x %s", "git checkout %s",
-                                  "git diff > %s/p.diff && git apply -R p.diff")]
+                                  "git diff > %s/p.diff && git apply -R p.diff",
+                                  "printf 'git checkout notes.md' > %s/s.sh && bash s.sh")]
         cases.append(("reversed diff through %s" % name, from_cwd(call(
             "Bash", command="git diff > %s/p.diff && git apply -R %s/p.diff" % (word, word)),
             repo)))
@@ -4639,8 +4661,19 @@ def check_windows_path_spellings(failures):
     reversed diff's file and inside an argument list."""
     with tempfile.TemporaryDirectory(prefix="guard-spellings-") as temp:
         try:
-            for label, payload in pick(path_spelling_cases(temp), 8):
+            cases = path_spelling_cases(temp)
+            for label, payload in pick(cases, 8):
                 check(failures, GIT_HOOK, "Windows path spelling: " + label, payload, True)
+            # scripts/agent-guard on the command line, for each spelling after -C.
+            for label, payload in pick([case for case in cases if case[0].startswith("-C ")], 3):
+                proc = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "agent-guard"),
+                                       "git", "--command", payload["tool_input"]["command"]],
+                                      cwd=ROOT, env=GUARD_ENV, capture_output=True, text=True,
+                                      timeout=60)
+                tick()
+                if proc.returncode != 1 or "failing closed" in proc.stderr:
+                    failures.append("Windows path spelling: agent-guard should refuse %s, got exit "
+                                    "%d: %s" % (label, proc.returncode, proc.stderr.strip()[-160:]))
         finally:
             shutil.rmtree(os.path.join(USER_HOME, "spell-repo"), ignore_errors=True)
 
@@ -4811,6 +4844,39 @@ def check_package_plants(failures):
                 failures.append("plants: a planted %s ran: %s" % (kind, sorted(os.listdir(marks))))
 
 
+def check_package_without_source(failures):
+    """In a copy of the package whose union.py is gone and a compiled-only stand-in for it sits
+    beside the others, both hooks refuse a denied call and an ordinary one alike, agent-guard
+    exits 1 with a one-line refusal, and the stand-in never runs. Six assertions."""
+    with tempfile.TemporaryDirectory(prefix="guard-no-source-") as temp:
+        clone, cli, work, hooks, _secret = fixture_guard_tree(temp)
+        package = os.path.join(clone, "scripts", "lib", "agent_guards")
+        os.remove(os.path.join(package, "union.py"))
+        mark = os.path.join(temp, "stand-in-ran")
+        plant_module(package, "union", "compiled-only file", mark)
+        env = boot_env(os.path.join(temp, "home"))
+        for hook, payload in ((GIT_HOOK, call("Bash", command="git reset --hard")),
+                              (GIT_HOOK, call("Bash", command="git status")),
+                              (ENV_HOOK, from_cwd(call("Read", file_path="fake-keys"), clone)),
+                              (ENV_HOOK, from_cwd(call("Read", file_path="notes.md"), work))):
+            verdict, _took = boot_verdict(os.path.join(hooks, os.path.basename(hook)), payload,
+                                          clone, env)
+            tick()
+            if verdict != "deny":
+                failures.append("no source: %s should refuse %s without union.py, got %s"
+                                % (os.path.basename(hook), payload["tool_input"], verdict))
+        proc = subprocess.run([sys.executable, cli, "git", "--command", "git status"], cwd=clone,
+                              env=env, capture_output=True, text=True, timeout=60)
+        lines = [line for line in proc.stderr.splitlines() if line.strip()]
+        tick()
+        if proc.returncode != 1 or len(lines) != 1 or "Traceback" in proc.stderr:
+            failures.append("no source: agent-guard should refuse in one line without union.py, "
+                            "got exit %d: %s" % (proc.returncode, proc.stderr.strip()[-200:]))
+        tick()
+        if os.path.exists(mark):
+            failures.append("no source: the compiled-only stand-in for union.py ran")
+
+
 DELETED_CWD_ROWS = (["git", "--command", "git status"], ["env", "--command", "ls"],
                     ["env", "--path", "notes.md"])
 
@@ -4881,7 +4947,8 @@ FAMILIES = (
     check_timing, check_config_bool_against_git, check_pathspecs_against_git,
     check_config_sources_against_git, check_boot_plants, check_work_loss_against_git,
     check_wiring,
-    check_powershell_envelopes, check_package_plants, check_cli_deleted_cwd, check_cli_root_text,
+    check_powershell_envelopes, check_package_plants, check_package_without_source,
+    check_cli_deleted_cwd, check_cli_root_text,
 )
 
 

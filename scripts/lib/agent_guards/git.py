@@ -51,6 +51,7 @@ import stat
 import time
 
 from .common import GuardDeny, envelope_tool, pretooluse_deny_payload, shell_words, normalize_shell_quotes, code_sink_texts, RESOLVED
+from .common import SHELL_SOURCE_WORD, _word_patterns
 
 TAIL = (" Denied mechanically by .claude/hooks/deny-destructive-git.py, trace "
         "ai/ERRORS.md. Targeting a throwaway clone? Re-clone it instead. "
@@ -593,6 +594,11 @@ def pattern_parts(pattern, where):
     return parts
 
 
+# On Windows, a path on a drive letter, rooted on the working folder's drive, or behind the
+# \\.\ or \\?\ prefix (other than its UNC form): never one on a network share.
+LOCAL_ABSOLUTE = re.compile(r"[A-Za-z]:|[\\/](?![\\/])|[\\/]{2}[.?][\\/](?!UNC[\\/])", re.I)
+
+
 def sweeps_tree(arg, where, mode=""):
     """True when one pathspec reaches the whole tree or ranges over the top of
     it: `.` and `..` however they are written (`./.`, `.//`, `src/..`, `../..`),
@@ -619,9 +625,9 @@ def sweeps_tree(arg, where, mode=""):
     if os.name == "nt" and where:
         # An absolute pattern and the working folder again as the system resolves both:
         # 8.3 names, trailing dots and spaces and the \\.\ prefix, where the path exists.
+        # A network share is not looked up: its host may take seconds to answer.
         pairs += [(os.path.realpath(os.path.join(where, reading)), os.path.realpath(where))
-                  for reading in readings
-                  if reading.startswith(("/", "\\")) or os.path.splitdrive(reading)[0]]
+                  for reading in readings if LOCAL_ABSOLUTE.match(reading)]
     for reading, folder in pairs:
         parts = pattern_parts(reading, folder)
         if parts is None:
@@ -1236,17 +1242,18 @@ def apply_reading(args, start):
     return bool(state.get("reverse")), bool(applying and not state.get("cached")), patches
 
 
-def file_key(word, where):
+def file_key(word, where, resolve=True):
     """A file's path as a comparable key, absolute when where is known, or None
     for a stdin name, a device, or a word built from a variable or a
-    substitution."""
+    substitution. Without resolve, a Windows key is not looked up on disk."""
     if not word or word in STDIN_NAMES or "$" in word or "`" in word:
         return None
     path = os.path.expanduser(word)
     if path.startswith("/dev/"):
         return None
     if os.name == "nt" and where:  # resolved as change_dir resolves a folder, drive and all
-        return same_file(os.path.join(where, path))  # a Git Bash drive: windows_readings
+        path = os.path.join(where, path)  # a Git Bash drive: windows_readings
+        return same_file(path) if resolve else path
     if path.startswith("/"):
         return posixpath.normpath(path)
     if where:
@@ -2158,11 +2165,31 @@ GIT_BASH_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/|$)")
 GIT_BASH_PREFIX = re.compile(r"(?:^|(?<=[\s;&|()<>='\"]))/(?:cygdrive/)?([A-Za-z])"
                              r"(?:/|(?=[\s;&|()<>'\"]|$))")
 HOME_WORD = re.compile(r"(?:^|(?<=[\s;&|()<>=]))~(?=[/\s;&|()<>]|$)")
+WORD_PART = _word_patterns(";")[0]  # one plain run, quoted part or escape of a shell word
 
 
 def git_bash_drives(text):
-    """text with each Git Bash drive that starts a word, quoted or not, read as a drive."""
-    return GIT_BASH_PREFIX.sub(lambda found: found.group(1).upper() + ":/", text)
+    """text with each word whose value, as the shell reads it, starts with a Git Bash drive
+    read as that drive, however the prefix is quoted or escaped (/\\c/x, '/'c/x, /"c"/x); and
+    each Git Bash drive that starts a word inside quotes, as an inner script's words do."""
+    def word(found):
+        raw = found.group(0)
+        try:
+            value = shell_words(raw, ";")  # a source word holds no unquoted ;
+        except ValueError:
+            return raw
+        drive = GIT_BASH_DRIVE.match(value[0]) if len(value) == 1 else None
+        skip, rest = drive.end() if drive else 0, ""
+        for piece in WORD_PART.finditer(raw) if drive else ():
+            inner = piece.lastindex  # the prefix's characters are its value's, one for one
+            if skip < len(piece.group(inner)):  # keep the rest, an opened quote and all
+                opening = raw[piece.start():piece.start(inner)] if skip else ""
+                rest = opening + raw[piece.start() + len(opening) + skip:]
+                break
+            skip -= len(piece.group(inner))
+        return drive.group(1).upper() + ":/" + rest if drive else raw
+    return GIT_BASH_PREFIX.sub(lambda found: found.group(1).upper() + ":/",
+                               SHELL_SOURCE_WORD.sub(word, text))
 
 
 def windows_readings(command):
@@ -2216,11 +2243,16 @@ def check_git_command(command, cwd=None):
             try:  # analyze reads text it cannot split bluntly; the sinks need the words
                 sinks = code_sink_texts(text, where)[0]
             except ValueError:
-                return fail_closed("command could not be parsed")
+                try:  # only a command that cannot be split into words is named so
+                    shell_tokens(lift_heredocs(text)[0])
+                except ValueError:
+                    return fail_closed("command could not be parsed")
+                raise
             for candidate in sinks:
-                hit = analyze(candidate, where, 0, scan=scan)
-                if hit:
-                    return hit
+                for reading in [candidate] + windows_readings(candidate):  # an inner script's too
+                    hit = analyze(reading, where, 0, scan=scan)
+                    if hit:
+                        return hit
             hit = analyze(text, where, 0, scan=scan) or scan.late_hit()
             if hit:
                 return hit

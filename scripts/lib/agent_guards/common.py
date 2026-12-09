@@ -202,7 +202,7 @@ def code_sink_texts(text, cwd=None, depth=0, budget=None, written=None, as_argum
     written = {} if written is None else written
 
     def from_file(value):  # what an earlier command wrote to the file value names
-        return written.get(g.file_key(value, cwd), ()) if written else ()
+        return written.get(g.file_key(value, cwd, resolve=bool(written)), ())
 
     def stdout(ids):
         consumed = {i for j in ids for _kind, inner in shapes[j].subs.values() for i in inner}
