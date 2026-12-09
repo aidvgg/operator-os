@@ -815,7 +815,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    verify and record the entire upgrade in one commit, even if Git could fast-forward.
 
    ```bash
-   git merge --no-ff --no-commit v2.4.0
+   git merge --no-ff --no-commit v2.5.0
    ```
 
    If your copy has no shared history (made with "Use this template", or copied as files), apply the
@@ -823,7 +823,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    both tags' files in your repo, so `-3` can fall back to a three-way merge per file:
 
    ```bash
-   git diff v2.3.0 v2.4.0 | git apply -3
+   git diff v2.4.0 v2.5.0 | git apply -3
    ```
 
 4. **Resolve conflicts by file class**, using the section 3 list of identity files:
@@ -872,7 +872,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    recording the upgrade.
 
    ```bash
-   git commit -m "Upgrade Operator OS to v2.4.0"
+   git commit -m "Upgrade Operator OS to v2.5.0"
    ```
 
 #### Let your agent do it
