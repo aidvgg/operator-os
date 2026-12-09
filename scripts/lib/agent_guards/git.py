@@ -50,7 +50,8 @@ import shlex
 import stat
 import time
 
-from .common import GuardDeny, envelope_tool, pretooluse_deny_payload, shell_words, normalize_shell_quotes, code_sink_texts
+from .common import GuardDeny, envelope_tool, pretooluse_deny_payload, shell_words, normalize_shell_quotes, code_sink_texts, RESOLVED
+from .common import SHELL_SOURCE_WORD, _word_patterns
 
 TAIL = (" Denied mechanically by .claude/hooks/deny-destructive-git.py, trace "
         "ai/ERRORS.md. Targeting a throwaway clone? Re-clone it instead. "
@@ -570,6 +571,8 @@ def pattern_parts(pattern, where):
     below the top; an absolute one is read below the deepest directory it
     shares with the working directory, which may be the top."""
     path = canonical(pattern)
+    if os.name == "nt" and not where and re.match(r"[A-Za-z]:(?![/\\])", pattern):
+        path = canonical(pattern[2:])  # a bare drive names its current folder, here unknown
     anchored = path.startswith("/")
     if os.name == "nt" and where and (anchored or os.path.splitdrive(pattern)[0]):
         # Read as change_dir reads a folder: on where's drive unless it names its own.
@@ -589,6 +592,11 @@ def pattern_parts(pattern, where):
     while parts and parts[0] == "..":
         parts.pop(0)
     return parts
+
+
+# On Windows, a path on a drive letter, rooted on the working folder's drive, or behind the
+# \\.\ or \\?\ prefix (other than its UNC form): never one on a network share.
+LOCAL_ABSOLUTE = re.compile(r"[A-Za-z]:|[\\/](?![\\/])|[\\/]{2}[.?][\\/](?!UNC[\\/])", re.I)
 
 
 def sweeps_tree(arg, where, mode=""):
@@ -613,8 +621,15 @@ def sweeps_tree(arg, where, mode=""):
         home = os.environ.get("HOME")
         if os.name == "nt" and home and pattern.split("/", 1)[0] == "~":
             readings.append(home + pattern[1:])
-    for reading in readings:
-        parts = pattern_parts(reading, where)
+    pairs = [(reading, where) for reading in readings]
+    if os.name == "nt" and where:
+        # An absolute pattern and the working folder again as the system resolves both:
+        # 8.3 names, trailing dots and spaces and the \\.\ prefix, where the path exists.
+        # A network share is not looked up: its host may take seconds to answer.
+        pairs += [(os.path.realpath(os.path.join(where, reading)), os.path.realpath(where))
+                  for reading in readings if LOCAL_ABSOLUTE.match(reading)]
+    for reading, folder in pairs:
+        parts = pattern_parts(reading, folder)
         if parts is None:
             continue
         if not parts:
@@ -1227,22 +1242,38 @@ def apply_reading(args, start):
     return bool(state.get("reverse")), bool(applying and not state.get("cached")), patches
 
 
-def file_key(word, where):
+def file_key(word, where, resolve=True):
     """A file's path as a comparable key, absolute when where is known, or None
     for a stdin name, a device, or a word built from a variable or a
-    substitution."""
+    substitution. Without resolve, a Windows key is not looked up on disk."""
     if not word or word in STDIN_NAMES or "$" in word or "`" in word:
         return None
     path = os.path.expanduser(word)
     if path.startswith("/dev/"):
         return None
     if os.name == "nt" and where:  # resolved as change_dir resolves a folder, drive and all
-        return os.path.normpath(os.path.join(where, path)).replace(os.sep, "/")
+        path = os.path.join(where, path)  # a Git Bash drive: windows_readings
+        return same_file(path) if resolve else path
     if path.startswith("/"):
         return posixpath.normpath(path)
     if where:
         return posixpath.normpath(posixpath.join(where, path))
     return "?/" + posixpath.normpath(path)
+
+
+def same_file(path):
+    """On Windows, one spelling for every spelling of a file: its folder's 8.3 names
+    expanded and links followed where it exists, a short-looking name resolved too,
+    letter case folded. Each folder is resolved once per check (RESOLVED)."""
+    folder, name = os.path.split(os.path.normpath(path))
+    if "~" in name:
+        folder, name = os.path.join(folder, name), ""
+    if folder not in RESOLVED:
+        try:
+            RESOLVED[folder] = os.path.normcase(os.path.realpath(folder))
+        except (OSError, ValueError):
+            RESOLVED[folder] = os.path.normcase(folder)
+    return os.path.join(RESOLVED[folder], os.path.normcase(name)) if name else RESOLVED[folder]
 
 
 def subcommand_at(args, start):
@@ -2130,23 +2161,66 @@ def current_dir():
 WINDOWS_PATH_WORD = re.compile(r"(?:^|(?<=[\s;&|()<>=]))(?:[A-Za-z]:\\|/(?:cygdrive/)?[A-Za-z]"
                                r"(?=[/\s;&|()<>]|$))[^\s'\"`$;&|()<>]*")
 GIT_BASH_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/|$)")
+# A Git Bash drive at the start of a word, quoted or not, and `~` at the start of one.
+GIT_BASH_PREFIX = re.compile(r"(?:^|(?<=[\s;&|()<>='\"]))/(?:cygdrive/)?([A-Za-z])"
+                             r"(?:/|(?=[\s;&|()<>'\"]|$))")
+HOME_WORD = re.compile(r"(?:^|(?<=[\s;&|()<>=]))~(?=[/\s;&|()<>]|$)")
+WORD_PART = _word_patterns(";")[0]  # one plain run, quoted part or escape of a shell word
 
 
-def windows_reading(command):
-    """On Windows, the command with each Windows path word quoted as that system
-    reads it, or None when there is none or that reading cannot be parsed. It is
-    judged after the command itself, so it only adds denials."""
+def git_bash_drives(text):
+    """text with each word whose value, as the shell reads it, starts with a Git Bash drive
+    read as that drive, however the prefix is quoted or escaped (/\\c/x, '/'c/x, /"c"/x); and
+    each Git Bash drive that starts a word inside quotes, as an inner script's words do."""
+    def word(found):
+        raw = found.group(0)
+        try:
+            value = shell_words(raw, ";")  # a source word holds no unquoted ;
+        except ValueError:
+            return raw
+        drive = GIT_BASH_DRIVE.match(value[0]) if len(value) == 1 else None
+        skip, rest = drive.end() if drive else 0, ""
+        for piece in WORD_PART.finditer(raw) if drive else ():
+            inner = piece.lastindex  # the prefix's characters are its value's, one for one
+            if skip < len(piece.group(inner)):  # keep the rest, an opened quote and all
+                opening = raw[piece.start():piece.start(inner)] if skip else ""
+                rest = opening + raw[piece.start() + len(opening) + skip:]
+                break
+            skip -= len(piece.group(inner))
+        return drive.group(1).upper() + ":/" + rest if drive else raw
+    return GIT_BASH_PREFIX.sub(lambda found: found.group(1).upper() + ":/",
+                               SHELL_SOURCE_WORD.sub(word, text))
+
+
+def windows_readings(command):
+    """On Windows, the command read again as that system reads it: each Windows
+    path word quoted; each Git Bash drive that starts a word, quoted, escaped or
+    not, as a drive; and `~` from HOME, as Git Bash reads it, where that is not
+    the user profile Python reads it from; then all of them together, `~` first.
+    A reading that changes nothing or cannot be parsed is dropped. Each is judged
+    after the command itself, so they only add denials."""
     if os.name != "nt":
-        return None
-    reading = WINDOWS_PATH_WORD.sub(
-        lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", command)
-    if reading == command:
-        return None
-    try:
-        shell_tokens(reading)
-    except ValueError:
-        return None
-    return reading
+        return []
+    home = os.environ.get("HOME")
+    steps = [lambda text: WINDOWS_PATH_WORD.sub(
+        lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", text),
+        git_bash_drives]
+    if home and os.path.normcase(home) != os.path.normcase(os.path.expanduser("~")):
+        steps.append(lambda text: HOME_WORD.sub(lambda _found: shlex.quote(home), text))
+    readings, together = [step(command) for step in steps], command
+    for step in reversed(steps):
+        together = step(together)
+    readings.append(together)
+    kept = []
+    for reading in readings:
+        if reading == command or reading in kept:
+            continue
+        try:
+            shell_tokens(reading)
+        except ValueError:
+            continue
+        kept.append(reading)
+    return kept
 
 
 def check_git_command(command, cwd=None):
@@ -2159,18 +2233,26 @@ def check_git_command(command, cwd=None):
     if not isinstance(command, str):
         return None
     _BUDGET["deadline"] = time.monotonic() + TIME_BUDGET_SECONDS
+    RESOLVED.clear()
     try:
         where = cwd if cwd else current_dir()
-        for text in (command, windows_reading(command)):
-            if text is None:
-                continue
+        for text in [command] + windows_readings(command):
             # A patch file is judged against the files a working diff went to once
             # every text in the command is read (see rule_apply).
             scan = Scan()
-            for candidate in code_sink_texts(text, where)[0]:
-                hit = analyze(candidate, where, 0, scan=scan)
-                if hit:
-                    return hit
+            try:  # analyze reads text it cannot split bluntly; the sinks need the words
+                sinks = code_sink_texts(text, where)[0]
+            except ValueError:
+                try:  # only a command that cannot be split into words is named so
+                    shell_tokens(lift_heredocs(text)[0])
+                except ValueError:
+                    return fail_closed("command could not be parsed")
+                raise
+            for candidate in sinks:
+                for reading in [candidate] + windows_readings(candidate):  # an inner script's too
+                    hit = analyze(reading, where, 0, scan=scan)
+                    if hit:
+                        return hit
             hit = analyze(text, where, 0, scan=scan) or scan.late_hit()
             if hit:
                 return hit

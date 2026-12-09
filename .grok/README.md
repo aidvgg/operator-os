@@ -75,7 +75,7 @@ What does **not** work without this directory, even with Claude compatibility on
 
 Grok PreToolUse stdin is camelCase (`toolName`, `toolInput`) and the shell tool is
 `run_terminal_command`. Claude and Codex send snake_case (`tool_name`, `tool_input`) and
-`Bash`. `.claude/hooks/deny-env-access.py` and `deny-destructive-git.py` accept both.
+`Bash` (Claude Code also `Monitor` and `PowerShell`). `.claude/hooks/deny-env-access.py` and `deny-destructive-git.py` accept both.
 
 Grok treats a crashed hook with no JSON as a miss, so the hook fails open. That is why both
 scripts print an explicit `permissionDecision: deny` and exit 0, and why they print a

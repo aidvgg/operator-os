@@ -173,6 +173,11 @@ def shell_words(text, punctuation, expansions=False):
     return tokens
 
 
+# Folders resolved on disk for file keys (git.same_file), emptied as each check starts:
+# a path can change between calls.
+RESOLVED = {}
+
+
 _NON_EXECUTING_CONSUMERS = frozenset((
     "echo", "printf", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc",
     "sort", "uniq", "cut", "tr", "tee", "less", "more", "column", "nl", "fold", "fmt",
@@ -195,6 +200,9 @@ def code_sink_texts(text, cwd=None, depth=0, budget=None, written=None, as_argum
     commands, _here, shapes = g.shell_commands(g.shell_tokens(text))
     candidates, outputs, variables = [], {}, {}
     written = {} if written is None else written
+
+    def from_file(value):  # what an earlier command wrote to the file value names
+        return written.get(g.file_key(value, cwd, resolve=bool(written)), ())
 
     def stdout(ids):
         consumed = {i for j in ids for _kind, inner in shapes[j].subs.values() for i in inner}
@@ -238,9 +246,9 @@ def code_sink_texts(text, cwd=None, depth=0, budget=None, written=None, as_argum
         for kind, value in shape.ins:
             incoming.extend((bodies.get(value) or next(parts for parts in bodies.values() if parts)).pop(0)
                             if kind == "heredoc" else [value] if kind == "here" else
-                            written.get(g.file_key(value, cwd), ()) if kind == "file" else ())
+                            from_file(value) if kind == "file" else ())
         for value in args:
-            incoming.extend(written.get(g.file_key(value, cwd), ()))
+            incoming.extend(from_file(value))
         output = "\n".join(incoming)
         if command in ("echo", "printf"):
             data = data[1:] if data and data[0] in ("--", "-n", "-e", "-ne") else data
@@ -282,7 +290,7 @@ def code_sink_texts(text, cwd=None, depth=0, budget=None, written=None, as_argum
                             and not a.startswith("--") and "c" in a), None)
             stdin_code = shell and command not in ("eval", "source", ".") and code_at is None and (
                 "-s" in args or not any(a and not a.startswith("-") for a in args))
-            files = [value for arg in args for value in written.get(g.file_key(arg, cwd), ())]
+            files = [value for arg in args for value in from_file(arg)]
             if shell:
                 candidates.extend((incoming if stdin_code else []) + supplied + files)
                 if command == "eval":
@@ -309,7 +317,7 @@ def code_sink_texts(text, cwd=None, depth=0, budget=None, written=None, as_argum
             for arg in args:
                 for value in (arg[2:] if arg.startswith("-") else "", arg.partition("=")[2]):
                     if value:
-                        incoming.extend(written.get(g.file_key(value, cwd), ()))
+                        incoming.extend(from_file(value))
             # Input to an unknown consumer may be code, including expanded argv.
             candidates.extend(incoming + supplied + [
                 word for i, word in enumerate(words) if i > sink_at and word != original[i]])

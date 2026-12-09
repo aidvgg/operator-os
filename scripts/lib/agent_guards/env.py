@@ -60,8 +60,8 @@ TIME_BUDGET_SECONDS = 5.0
 TOO_LARGE = "too large to check in time; split the command"
 
 
-from .common import GuardDeny, envelope_tool, ShellWord, normalize_shell_quotes, SHELL_SOURCE_WORD, code_sink_texts
-from .git import argument_roles, shell_tokens, shell_commands, command_substitutions, TooLarge, is_absolute
+from .common import GuardDeny, envelope_tool, ShellWord, normalize_shell_quotes, SHELL_SOURCE_WORD, code_sink_texts, RESOLVED
+from .git import argument_roles, shell_tokens, shell_commands, command_substitutions, TooLarge, is_absolute, git_bash_drives
 
 
 def make_deny(detail=None):
@@ -236,10 +236,13 @@ def path_token_hits(value):
 # each directory, and the deadline. Existence can change between calls.
 _EVALUATION = {}
 LINK_HOPS = 40
+# A Windows junction is followed as a link is; os.lstat reports it by this tag (Python 3.8+).
+JUNCTION = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
 
 
 def start_budget():
     _EVALUATION["deadline"] = time.monotonic() + TIME_BUDGET_SECONDS
+    RESOLVED.clear()
 
 
 def spend():
@@ -281,7 +284,11 @@ def real_path(path):
                 break
             try:
                 info = os.lstat(candidate)
+                junction = os.name == "nt" and getattr(info, "st_reparse_tag", 0) == JUNCTION
                 target = os.readlink(candidate) if stat.S_ISLNK(info.st_mode) else None
+                if junction:  # to the drive path the system resolves it to, else the folder it is
+                    target = os.path.realpath(candidate)  # a volume GUID target has no drive
+                    target = target if re.match(r"[A-Za-z]:\\", target) else None
             except (OSError, ValueError):
                 result = None
                 break
@@ -936,6 +943,9 @@ def shell_command_hits(command, cwd=None):
     spend()
     argv = isinstance(command, (list, tuple))
     sink_texts = [] if argv else code_sink_texts(command, cwd, budget=spend)[0]
+    if os.name == "nt" and not argv and git_bash_drives(command) != command:
+        # Script files written or run through a Git Bash drive, read as that drive too.
+        sink_texts += code_sink_texts(git_bash_drives(command), cwd, budget=spend)[0]
     command = command if argv else strip_quoted_heredoc_bodies(command)
     quote_normalized = "" if argv else normalize_shell_quotes(command)
     if quote_normalized is None:
