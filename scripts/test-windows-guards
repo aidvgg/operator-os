@@ -846,6 +846,63 @@ class NativeWindowsTest(unittest.TestCase):
                 shutil.rmtree("\\\\?\\" + os.path.join(work, "nul"))
 
 
+@unittest.skipUnless(WINDOWS, "Windows spellings of the working folder and of ~")
+class WindowsFolderSpellingTest(unittest.TestCase):
+    """The git hook refuses a sweep pathspec that names the working folder the way Windows
+    resolves it, and reads `~` both from the user profile and from HOME."""
+
+    def git_hook(self, command, cwd, env=None):
+        return run_hook(os.path.join(HOOKS, "deny-destructive-git.py"), json.dumps(
+            {"tool_name": "Bash", "cwd": cwd, "tool_input": {"command": command}}), env=env)
+
+    def test_pathspec_naming_the_working_folder_is_a_sweep(self):
+        with tempfile.TemporaryDirectory(prefix="guard-folder-spelling-") as temp:
+            repo = os.path.join(os.path.realpath(temp), "spelling fixture", "repo")
+            os.makedirs(repo)
+            with open(os.path.join(repo, "notes.md"), "w", encoding="ascii") as handle:
+                handle.write("ordinary fixture\n")
+            fwd = repo.replace("\\", "/")
+            cases = [
+                ('git add "%s"' % fwd, repo, "deny"),
+                ('git add "%s."' % fwd, repo, "deny"),
+                ('git add "%s "' % fwd, repo, "deny"),
+                ("git add '\\\\.\\%s'" % repo, repo, "deny"),
+                ('cd "$X" && git add C:', repo, "deny"),
+                ('cd "$X" && git rm -r --cached C:', repo, "deny"),
+                ('cd "$X" && git checkout C:', repo, "deny"),
+                ('git add "%s/notes.md."' % fwd, repo, "allow"),
+                ('cd "$X" && git add C:notes.md', repo, "allow"),
+            ]
+            short = short_path(repo)
+            if short != repo:
+                cases += [('git add "%s"' % short.replace("\\", "/"), repo, "deny"),
+                          ('git add "%s"' % fwd, short, "deny"),
+                          ('git rm -r --cached "%s"' % short, repo, "deny")]
+            for command, cwd, verdict in cases:
+                with self.subTest(command=command, cwd=cwd):
+                    got, why = self.git_hook(command, cwd)
+                    self.assertEqual(verdict, got, why)
+                    self.assertNotIn("failing closed", why)
+            if short == repo:
+                self.skipTest("this volume does not generate 8.3 short names")
+
+    def test_tilde_is_read_from_the_profile_and_from_home(self):
+        with tempfile.TemporaryDirectory(prefix="guard-tilde-") as temp:
+            profile, home = os.path.join(temp, "profile"), os.path.join(temp, "home")
+            for base, name in ((profile, "by-profile"), (home, "by-home")):
+                os.makedirs(os.path.join(base, name))
+                with open(os.path.join(base, name, "notes.md"), "w", encoding="ascii") as handle:
+                    handle.write("ordinary fixture\n")
+            env = dict(os.environ, USERPROFILE=profile, HOME=home)
+            for command, verdict in (("cd ~/by-profile && git checkout notes.md", "deny"),
+                                     ("cd ~/by-home && git checkout notes.md", "deny"),
+                                     ("git -C ~/by-home checkout notes.md", "deny"),
+                                     ("git -C ~/by-home checkout release", "allow")):
+                with self.subTest(command=command):
+                    got, why = self.git_hook(command, temp, env=env)
+                    self.assertEqual(verdict, got, why)
+
+
 def can_link():
     """Whether this user may create symbolic links (Windows needs a privilege or developer mode)."""
     with tempfile.TemporaryDirectory(prefix="guard-link-probe-") as temp:

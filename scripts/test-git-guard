@@ -4563,6 +4563,69 @@ def check_reasons(failures):
             failures.append("reason-check: %s should name an unresolvable expansion" % label)
 
 
+# --- Windows path spellings the git check reads a second time. Every row holds on every
+# --- system: elsewhere a Git Bash spelling is the path itself, and `~` is read from HOME.
+
+
+def path_spelling_cases(temp):
+    """(label, envelope) for check_windows_path_spellings, each refused as its plain spelling is:
+    a folder with a space in its name, named by its Git Bash path double-quoted, single-quoted
+    and with escaped spaces, and a folder under the fixture HOME named by `~`."""
+    repo = os.path.join(temp, "spell repo")
+    home_repo = os.path.join(USER_HOME, "spell-repo")
+    for folder in (repo, home_repo):
+        os.makedirs(folder)
+        with open(os.path.join(folder, "notes.md"), "w", encoding="utf-8") as handle:
+            handle.write("notes\n")
+    bash = [git_bash_spelling(repo)]
+    if os.name == "nt":
+        bash.append("/cygdrive" + bash[0])
+    spellings = [("plain", shlex.quote(repo.replace(os.sep, "/")))]
+    for path in bash:
+        spellings += [("double-quoted %s" % path[:3], '"%s"' % path),
+                      ("single-quoted %s" % path[:3], "'%s'" % path),
+                      ("escaped %s" % path[:3], path.replace(" ", "\\ "))]
+    cases = []
+    for name, word in spellings:
+        cases += [("-C %s" % name, from_cwd(call("Bash", command="git -C %s checkout notes.md"
+                                                % word), ROOT)),
+                  ("cd %s" % name, from_cwd(call("Bash", command="cd %s && git checkout notes.md"
+                                                % word), ROOT))]
+        cases += [("%s, %s" % (command.replace("%s", "<folder>"), name),
+                   from_cwd(call("Bash", command=command % word), repo))
+                  for command in ("git add %s", "git rm -r %s", "git rm -r --cached %s",
+                                  "git commit -m x %s", "git checkout %s",
+                                  "git diff > %s/p.diff && git apply -R p.diff")]
+        cases.append(("reversed diff through %s" % name, from_cwd(call(
+            "Bash", command="git diff > %s/p.diff && git apply -R %s/p.diff" % (word, word)),
+            repo)))
+        if name.startswith("single-quoted"):
+            inner = "git -C %s checkout notes.md" % word
+            cases.append(("argument list, -C %s" % name,
+                          from_cwd(call("Bash", command=["bash", "-lc", inner]), ROOT)))
+    cases += [("cd ~ from HOME", from_cwd(call("Bash", command="cd ~/spell-repo && "
+                                               "git checkout notes.md"), ROOT)),
+              ("-C ~ from HOME", from_cwd(call("Bash", command="git -C ~/spell-repo "
+                                               "checkout notes.md"), ROOT)),
+              ("reversed diff through ~ from HOME", from_cwd(call(
+                  "Bash", command="git diff > ~/spell-repo/p.diff && git apply -R p.diff"),
+                  home_repo))]
+    return cases
+
+
+def check_windows_path_spellings(failures):
+    """A destructive git command that names its folder or file by a quoted or escaped Git Bash
+    path, or by `~` where HOME is not the user profile, is refused as the same command with the
+    plain path is: after -C and cd, as a sweep pathspec of add, rm, commit and checkout, as a
+    reversed diff's file and inside an argument list."""
+    with tempfile.TemporaryDirectory(prefix="guard-spellings-") as temp:
+        try:
+            for label, payload in pick(path_spelling_cases(temp), 8):
+                check(failures, GIT_HOOK, "Windows path spelling: " + label, payload, True)
+        finally:
+            shutil.rmtree(os.path.join(USER_HOME, "spell-repo"), ignore_errors=True)
+
+
 def check_wiring(failures):
     """Each hook is executable and referenced from each host's PreToolUse entry with the
     host-specific matcher contract."""
@@ -4617,6 +4680,7 @@ FAMILIES = (
     check_union_budget, check_union_failures, check_union_positional_cwd, check_union_inputs,
     check_slow_payloads, check_union_legacy_deadline, check_union_worker,
     check_union_rule_faults, check_union_limits,
+    check_windows_path_spellings,
     check_star_outside, check_symlink_loop, check_checkout_paths, check_git_failclosed,
     check_git_reasons, check_env_budget, check_budget_under_timeout, check_shell_words,
     check_timing, check_config_bool_against_git, check_pathspecs_against_git,

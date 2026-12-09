@@ -570,6 +570,8 @@ def pattern_parts(pattern, where):
     below the top; an absolute one is read below the deepest directory it
     shares with the working directory, which may be the top."""
     path = canonical(pattern)
+    if os.name == "nt" and not where and re.match(r"[A-Za-z]:(?![/\\])", pattern):
+        path = canonical(pattern[2:])  # a bare drive names its current folder, here unknown
     anchored = path.startswith("/")
     if os.name == "nt" and where and (anchored or os.path.splitdrive(pattern)[0]):
         # Read as change_dir reads a folder: on where's drive unless it names its own.
@@ -613,8 +615,15 @@ def sweeps_tree(arg, where, mode=""):
         home = os.environ.get("HOME")
         if os.name == "nt" and home and pattern.split("/", 1)[0] == "~":
             readings.append(home + pattern[1:])
-    for reading in readings:
-        parts = pattern_parts(reading, where)
+    pairs = [(reading, where) for reading in readings]
+    if os.name == "nt" and where:
+        # An absolute pattern and the working folder again as the system resolves both:
+        # 8.3 names, trailing dots and spaces and the \\.\ prefix, where the path exists.
+        pairs += [(os.path.realpath(os.path.join(where, reading)), os.path.realpath(where))
+                  for reading in readings
+                  if reading.startswith(("/", "\\")) or os.path.splitdrive(reading)[0]]
+    for reading, folder in pairs:
+        parts = pattern_parts(reading, folder)
         if parts is None:
             continue
         if not parts:
@@ -2130,23 +2139,37 @@ def current_dir():
 WINDOWS_PATH_WORD = re.compile(r"(?:^|(?<=[\s;&|()<>=]))(?:[A-Za-z]:\\|/(?:cygdrive/)?[A-Za-z]"
                                r"(?=[/\s;&|()<>]|$))[^\s'\"`$;&|()<>]*")
 GIT_BASH_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?:/|$)")
+# A Git Bash drive at the start of a word, quoted or not, and `~` at the start of one.
+GIT_BASH_PREFIX = re.compile(r"(?:^|(?<=[\s;&|()<>='\"]))/(?:cygdrive/)?([A-Za-z])"
+                             r"(?:/|(?=[\s;&|()<>'\"]|$))")
+HOME_WORD = re.compile(r"(?:^|(?<=[\s;&|()<>=]))~(?=[/\s;&|()<>]|$)")
 
 
-def windows_reading(command):
-    """On Windows, the command with each Windows path word quoted as that system
-    reads it, or None when there is none or that reading cannot be parsed. It is
-    judged after the command itself, so it only adds denials."""
+def windows_readings(command):
+    """On Windows, the command read again as that system reads it: each Windows
+    path word quoted; each Git Bash drive that starts a word, quoted, escaped or
+    not, as a drive; and `~` from HOME, as Git Bash reads it, where that is not
+    the user profile Python reads it from. A reading that changes nothing or
+    cannot be parsed is dropped. Each is judged after the command itself, so
+    they only add denials."""
     if os.name != "nt":
-        return None
-    reading = WINDOWS_PATH_WORD.sub(
-        lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", command)
-    if reading == command:
-        return None
-    try:
-        shell_tokens(reading)
-    except ValueError:
-        return None
-    return reading
+        return []
+    home = os.environ.get("HOME")
+    readings = [WINDOWS_PATH_WORD.sub(
+        lambda found: "'" + GIT_BASH_DRIVE.sub(r"\1:/", found.group(0)) + "'", command),
+        GIT_BASH_PREFIX.sub(lambda found: found.group(1).upper() + ":/", command)]
+    if home and os.path.normcase(home) != os.path.normcase(os.path.expanduser("~")):
+        readings.append(HOME_WORD.sub(lambda _found: shlex.quote(home), command))
+    kept = []
+    for reading in readings:
+        if reading == command or reading in kept:
+            continue
+        try:
+            shell_tokens(reading)
+        except ValueError:
+            continue
+        kept.append(reading)
+    return kept
 
 
 def check_git_command(command, cwd=None):
@@ -2161,9 +2184,7 @@ def check_git_command(command, cwd=None):
     _BUDGET["deadline"] = time.monotonic() + TIME_BUDGET_SECONDS
     try:
         where = cwd if cwd else current_dir()
-        for text in (command, windows_reading(command)):
-            if text is None:
-                continue
+        for text in [command] + windows_readings(command):
             # A patch file is judged against the files a working diff went to once
             # every text in the command is read (see rule_apply).
             scan = Scan()

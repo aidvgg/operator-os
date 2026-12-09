@@ -253,10 +253,7 @@ selects for a redirected input.
 **On Windows, some spellings are not read yet.** Each of these can pass where the plain spelling
 of the same command is refused:
 
-- A Git Bash path in quotes or with escaped spaces: `git -C "/c/work/repo" checkout file.txt`.
 - A file written under one spelling or letter case and used under another: `printf 'git checkout file.txt' > s.sh && bash S.SH`.
-- An absolute pathspec that names the working folder by its 8.3 name, with a trailing dot or space, with the `\\.\` prefix, or as a bare drive: `git add "C:/work/repo."` run in `C:/work/repo`.
-- `~` where `HOME` differs from the user profile, outside a pathspec sweep: `cd ~/repo && git checkout file.txt`.
 - A glob through a junction: `cat junction/.[e]nv*`.
 
 **It reads shell syntax only.** PowerShell and cmd syntax is not parsed. PowerShell and cmd path
