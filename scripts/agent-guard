@@ -112,7 +112,11 @@ def _deny_exit(deny):
 
 
 def _cwd(args):
-    return os.path.abspath(args.cwd) if args.cwd else os.getcwd()
+    try:
+        return os.path.abspath(args.cwd) if args.cwd else os.getcwd()
+    except OSError as error:  # a working folder deleted under this process, for one
+        raise SystemExit("agent-guard: the working folder cannot be read, so the call is "
+                         "refused: %s" % " ".join(str(error).split())[:300])
 
 
 def cmd_env(args):

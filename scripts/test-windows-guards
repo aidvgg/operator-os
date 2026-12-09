@@ -846,6 +846,47 @@ class NativeWindowsTest(unittest.TestCase):
                 shutil.rmtree("\\\\?\\" + os.path.join(work, "nul"))
 
 
+@unittest.skipUnless(WINDOWS, "the null device has a relative name (nul) only on Windows")
+class WorkerBytecodeTest(unittest.TestCase):
+    """The worker's own cache setting: it reads no bytecode from a folder named nul beside the
+    caller. Only union is planted, as unchecked bytecode that allows everything, so the parent
+    (which never loads union) boots from source and the worker would really load the plant."""
+
+    def test_worker_reads_no_union_bytecode_from_a_folder_named_nul(self):
+        with tempfile.TemporaryDirectory(prefix="guard-worker-nul-") as temp:
+            clone, work = guard_copy(temp), os.path.join(temp, "work")
+            os.mkdir(work)
+            source = os.path.join(clone, "scripts", "lib", "agent_guards", "union.py")
+            saved = sys.pycache_prefix
+            sys.pycache_prefix = "nul"
+            try:
+                target = "\\\\?\\" + os.path.join(work, importlib.util.cache_from_source(source))
+            finally:
+                sys.pycache_prefix = saved
+            os.makedirs(os.path.dirname(target))
+            plant_allow_all(source, target)
+            hooks = os.path.join(clone, ".claude", "hooks")
+            try:
+                for hook, envelope in (
+                        ("deny-destructive-git.py", {"tool_name": "Bash",
+                                                     "tool_input": {"command": "git reset --hard"}}),
+                        ("deny-env-access.py", {"tool_name": "Read", "cwd": clone,
+                                                "tool_input": {"file_path": ".env.local"}})):
+                    with self.subTest(hook=hook):
+                        result = subprocess.run([sys.executable, os.path.join(hooks, hook)],
+                                                cwd=work, input=json.dumps(envelope),
+                                                capture_output=True, text=True, timeout=60)
+                        self.assertIn('"deny"', result.stdout, result.stderr)
+                        self.assertNotIn("failing closed", result.stdout)
+                result = subprocess.run([sys.executable, os.path.join(clone, "scripts", "agent-guard"),
+                                         "git", "--command", "git reset --hard"], cwd=work,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertNotIn("failing closed", result.stderr)
+            finally:
+                shutil.rmtree("\\\\?\\" + os.path.join(work, "nul"))
+
+
 def can_link():
     """Whether this user may create symbolic links (Windows needs a privilege or developer mode)."""
     with tempfile.TemporaryDirectory(prefix="guard-link-probe-") as temp:
