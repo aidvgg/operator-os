@@ -69,6 +69,7 @@ jobs:
     env:
       GUARD_SUITE_TIMINGS: "1"
       GUARD_SUITE_REQUIRE_LINKS: "1"
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
 
