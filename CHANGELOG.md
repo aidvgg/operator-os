@@ -6,6 +6,35 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-09
+
+The tool-call guard release. The guard is now a union: the earlier text checks decide first with
+their texts unchanged, a command parser runs second and refuses the same destructive git command
+or key-file read written another way, one 7-second deadline covers both, and anything the guard
+cannot decide is refused. On Windows it also reads Git Bash, 8.3, `~` and junction spellings of a
+path. In Claude Code the git check now covers the Monitor and PowerShell tools as well. How it
+decides and what it still misses: [`docs/guard.md`](docs/guard.md).
+
+### Migration
+
+What an existing operator must act on when taking this release. The procedure is in `SETUP.md`,
+section 7, Upgrades.
+
+- Codex and Grok Build: `.codex/hooks.json` and `.grok/hooks/guards.json` are unchanged, so hook
+  trust needs no re-arm.
+- Claude Code: the git guard's matcher in `.claude/settings.json` is now `Bash|Monitor|PowerShell`.
+  If you edited that block, resolve the conflict and keep all three names.
+- The guard refuses more than before. A command your agent ran freely can now be refused, with a
+  reason that names the rule or says the guard could not decide. Reword the command, put the work
+  in a script file, or run it yourself in a real terminal. `docs/guard.md`, Limits, lists the
+  refusals it should not make and the spellings it still does not read.
+- Scripts that call `scripts/agent-guard` keep their surfaces and exit codes. `--cwd` is new, and
+  `--root` is now honored before the surface name as well as after it.
+- The full `scripts/test-git-guard` now takes minutes (35 to 50 on Windows). Run
+  `scripts/test-git-guard --quick` while you work and the full suite before a pull request that
+  touches the guard. CI runs the full suite in the new workflow `guard-suite.yml`; if you changed
+  `ci.yml`, its guard step now runs the quick tier.
+
 ### Security
 
 - The tool-call guard is now a union. The earlier text checks run first, word for word, and keep

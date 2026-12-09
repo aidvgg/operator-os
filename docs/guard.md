@@ -249,10 +249,10 @@ it, and with `GUARD_SUITE_REQUIRE_LINKS=1`, which both Windows CI jobs set, a sk
 fails it. A Windows user who may create links, as on GitHub's hosted runner, runs the link families
 too.
 
-Measured run times: the quick tier 61 seconds on a hosted Linux runner, 385 seconds on a hosted
-Windows runner and about 350 seconds on a desktop Windows machine; the full suite about 5.5
-minutes on a hosted Linux runner and 41 to 42 minutes on a hosted Windows runner, where each
-guarded call starts a worker.
+Run times vary with the machine. The quick tier took 61 to 74 seconds on hosted Linux runners
+and 6 to 8 minutes on Windows. The full suite took 5 to 7 minutes on hosted Linux runners and 35
+to 51 minutes on hosted Windows runners, where each guarded call starts a worker; on a slow
+Windows runner it ran past an hour, so its CI job's limit is 90 minutes.
 
 Native Windows is a tested platform for the guard. CI runs:
 
@@ -294,7 +294,7 @@ forms, including extended-length paths and administrative shares, can pass. Git 
 other than drive letters, and wildcard matches against 8.3 names, are outside its coverage. On
 Windows these also pass: a folder named after `-C` with a trailing space or trailing dots, a file
 the command writes and then uses, named one of the times with a trailing dot, a Git Bash drive whose prefix is quoted or escaped after `=` (an option
-value or an assignment), and `~` read from `HOME` in a script file the env check follows. The
+value or an assignment) or inside a `$'...'` string, and `~` read from `HOME` in a script file the env check follows. The
 earlier env check judges a relative name in a shell command from the repository root, even when
 the tool's working folder is elsewhere; only the parser judges it from that folder. The command
 of Claude Code's PowerShell tool is read as shell text like any other, so its PowerShell syntax is
