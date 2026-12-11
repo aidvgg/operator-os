@@ -6,7 +6,7 @@ Usage: python3 scripts/read-context CLAUDE.md
        python3 scripts/read-context knowledge/memory.md --page-bytes 28000
 
 Follow next_command one call at a time. Each response is at most --page-bytes UTF-8 bytes
-(default 6000), including metadata and JSON escaping; next_command keeps the chosen size. Byte ranges are zero-based, end-exclusive;
+(default 6000), including metadata and JSON escaping; every page but the last fills it to within a few bytes, and next_command keeps the chosen size. Byte ranges are zero-based, end-exclusive;
 line ranges are one-based, inclusive. Long lines may span multiple pages. Continuations
 pin the whole file's SHA-256 and fail if it changes. A final page says nothing about
 whether earlier pages reached the model; the agent must track contiguous coverage.
@@ -93,13 +93,15 @@ def page(name, data, lines, start, expected_hash, limit=DEFAULT_PAGE_BYTES):
     if not lower <= start <= upper or (start == upper and lower != upper):
         raise ValueError("byte offset is outside the selection")
     data[:start].decode("utf-8")
-    end = min(start + limit, upper)
-    while True:
+    first_line = data[:start].count(b"\n") + 1
+
+    def boundary(end):
         # End on a code-point boundary even when one long line exceeds the page size.
         while end > start and end < len(data) and data[end] & 0xC0 == 0x80:
             end -= 1
-        if end == start and start < upper:
-            raise ValueError(f"--page-bytes {limit} leaves no room for source text after page metadata; use a larger size")
+        return end
+
+    def render(end):
         command = None
         if end < upper:
             args = ["python3", str(ROOT / "scripts/read-context"), name]
@@ -109,24 +111,36 @@ def page(name, data, lines, start, expected_hash, limit=DEFAULT_PAGE_BYTES):
                 args += ["--page-bytes", str(limit)]
             args += ["--start", str(end), "--sha256", digest]
             command = shlex.join(args)
-        line_range = [data[:start].count(b"\n") + 1,
-                      data[:max(start, end - 1)].count(b"\n") + 1] if data else [0, 0]
         result = {
             "path": name,
             "sha256": digest,
             "selection_bytes": [lower, upper],
             "bytes": [start, end],
-            "lines": line_range,
+            "lines": [first_line, first_line + data[start:max(start, end - 1)].count(b"\n")] if data else [0, 0],
             "content": data[start:end].decode("utf-8"),
             "next_command": command,
             "end_marker": "END_CONTEXT_PAGE",
         }
-        encoded = (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8")
-        if len(encoded) <= limit:
-            return encoded
-        if end == start:
-            raise ValueError(f"--page-bytes {limit} cannot hold this page's metadata plus text; use a larger size")
-        end = start + (end - start) * 3 // 4
+        return (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8")
+
+    # Fill the page: the largest code-point end whose page fits. Short of the final page the
+    # encoded size never shrinks as the end grows, so a binary search finds that end.
+    end = boundary(min(start + limit, upper))
+    if len(render(end)) > limit:
+        fits, misses = start, end
+        while misses - fits > 1:
+            middle = (fits + misses) // 2
+            if len(render(boundary(middle))) <= limit:
+                fits = middle
+            else:
+                misses = middle
+        end = boundary(fits)
+    if end == start and start < upper:
+        raise ValueError(f"--page-bytes {limit} leaves no room for source text after page metadata; use a larger size")
+    encoded = render(end)
+    if len(encoded) > limit:
+        raise ValueError(f"--page-bytes {limit} cannot hold this page's metadata plus text; use a larger size")
+    return encoded
 
 
 def main():

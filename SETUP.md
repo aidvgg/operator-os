@@ -815,7 +815,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    verify and record the entire upgrade in one commit, even if Git could fast-forward.
 
    ```bash
-   git merge --no-ff --no-commit v2.5.0
+   git merge --no-ff --no-commit v2.6.0
    ```
 
    If your copy has no shared history (made with "Use this template", or copied as files), apply the
@@ -823,7 +823,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    both tags' files in your repo, so `-3` can fall back to a three-way merge per file:
 
    ```bash
-   git diff v2.4.0 v2.5.0 | git apply -3
+   git diff v2.5.0 v2.6.0 | git apply -3
    ```
 
 4. **Resolve conflicts by file class**, using the section 3 list of identity files:
@@ -872,7 +872,7 @@ separates identity from machinery is the intended fix; it is not shipped.
    recording the upgrade.
 
    ```bash
-   git commit -m "Upgrade Operator OS to v2.5.0"
+   git commit -m "Upgrade Operator OS to v2.6.0"
    ```
 
 #### Let your agent do it
@@ -901,8 +901,10 @@ Report: baseline and final gate lines, every conflicted file and how it was reso
 ### Rhythm
 
 - **Session start:** the agent reads `CLAUDE.md`, then `knowledge/memory.md`, then the topic files
-  for the task, through `scripts/read-context`, then the decision ledger through `scripts/ledger-index`
-  before anything decision-shaped. `horizon` surfaces what is due.
+  for the task, then the decision ledger through `scripts/ledger-index` before anything
+  decision-shaped. Claude Code loads the first two at session start and reads the topic files whole
+  with its Read tool; other hosts page all three through `scripts/read-context`. `horizon` surfaces
+  what is due.
 - **When you learn something durable** (a client, a price, a decision): it goes into `knowledge/`.
   Refine the existing line, do not append a parallel one. Let stale things die.
 - **A session that wrote `knowledge/`** ends with commit and push. Git is the backup and the audit

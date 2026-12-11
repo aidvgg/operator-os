@@ -6,6 +6,56 @@ is the `version` field in `package.json`; `README.md` restates it and this file 
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-11
+
+The fast-reads release. In Claude Code a required read now costs one turn instead of one turn per
+page: `CLAUDE.md` imports `knowledge/memory.md`, so both load whole at session start, and every
+other required file is read whole with the Read tool, all of a task's files in one message. Other
+hosts keep `scripts/read-context`, whose pages now fill their size. Measured on one Windows PC on
+2026-12-11: each reader page was a model turn of its own, 3.4 to 4.2 seconds, while the reader
+itself ran in 0.12 seconds; three long files (276 KB) took 14 turns and 45 seconds through pages,
+against 7 to 8 seconds as whole Reads in one message. Before the fill fix, every full
+28,000-byte page carried only 21,000 bytes of text.
+
+### Migration
+
+What an existing operator must act on when taking this release. The procedure is in `SETUP.md`,
+section 7, Upgrades.
+
+- Claude Code now loads `knowledge/memory.md` at session start through the import line
+  `@knowledge/memory.md` at the end of `CLAUDE.md`. If you renamed or moved your memory file, edit
+  that line to its path.
+- If `CLAUDE.md` conflicts in the merge, keep the new "Preloaded in Claude Code" section with its
+  import line and the new "Complete required reads" and "Keep a context checklist" bullets, then
+  put your own wording back around them.
+- Claude Code reads a bare `@` followed by text in `CLAUDE.md` or `knowledge/memory.md`, an X
+  handle for example, as an import of that path. Put such tokens in backticks; imports skip code
+  spans.
+- No hook file changed: `.claude/settings.json`, `.codex/hooks.json` and `.grok/hooks/guards.json`
+  are as they were, so no host trust needs re-arming.
+
+### Changed
+
+- `CLAUDE.md`: in Claude Code, `CLAUDE.md` and the `knowledge/memory.md` it imports load whole at
+  session start and count as read; the import changes how memory arrives, not its precedence.
+  Every other required file is read whole with the Read tool, all of a task's files in one message,
+  with `allow_large: true` over the default 25,000-token limit where the tool offers it (Claude
+  Code 2.1.296 or later). A Read that reports a partial view, and any file over 256 KB, falls back
+  to `scripts/read-context` pages at 28,000 bytes. Other hosts keep their 6,000-byte pages. The
+  context checklist records "whole, one Read" for a file that arrived whole.
+- `scripts/read-context` fills every page but the last to within a few bytes of `--page-bytes`,
+  finding the page's end by binary search. Before, an oversized page shrank by quarters, so a full
+  page carried at most 4,500 bytes of text at the default 6,000 and 21,000 at 28,000. At the
+  default size the template's `CLAUDE.md` now takes 8 pages instead of 10, and `SETUP.md` 12
+  instead of 14.
+- `scripts/test-read-context` fails when a page other than the last comes up more than 16 bytes
+  short of its size.
+- The generated `AGENTS.md`, `GEMINI.md` and `.github/copilot-instructions.md` give every paging
+  host the default 6,000-byte page and point Claude Code at the contract's whole-file reads. Their
+  text comes from `scripts/sync-agent-adapters`.
+- `SETUP.md`, section 7: the session-start rhythm says how Claude Code reads, and the upgrade
+  commands name v2.6.0.
+
 ## [2.5.0] - 2026-12-09
 
 The tool-call guard release. The guard is now a union: the earlier text checks decide first with
